@@ -13,14 +13,13 @@ async function render() {
   }, { waitUntil() {}, passThroughOnException() {} });
 }
 
-test("server-renders the teacher dashboard", async () => {
+test("server-renders the authenticated application shell", async () => {
   const response = await render();
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
   const html = await response.text();
   assert.match(html, /<title>Проверяй — проверка домашних заданий<\/title>/i);
-  assert.match(html, /Добрый день, Светлана!/);
-  assert.match(html, /Новое задание/);
+  assert.match(html, /Загружаем рабочее пространство/);
   assert.match(html, /manifest\.webmanifest/);
   assert.doesNotMatch(html, /codex-preview|SkeletonPreview/);
 });
@@ -39,4 +38,13 @@ test("ships an installable PWA shell", async () => {
   await access(new URL("../public/icon-512.png", import.meta.url));
   await access(new URL("../public/og.png", import.meta.url));
   await assert.rejects(access(new URL("../app/_sites-preview/SkeletonPreview.tsx", root)));
+});
+
+test("includes the durable D1 schema", async () => {
+  const migration = await readFile(new URL("../drizzle/0000_pretty_rhodey.sql", import.meta.url), "utf8");
+  for (const table of ["teachers", "sessions", "assignments", "questions", "submissions", "answers"]) {
+    assert.ok(migration.includes("CREATE TABLE `" + table + "`"));
+  }
+  assert.match(migration, /idx_assignments_public_token/);
+  assert.match(migration, /PRAGMA optimize/);
 });

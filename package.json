@@ -11,7 +11,10 @@
     "start": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext start",
     "test": "npm run build && node --test tests/rendered-html.test.mjs",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "db:migrate:local": "wrangler d1 migrations apply proveryai-db --local --persist-to=.wrangler/state",
+    "db:migrate:remote": "wrangler d1 migrations apply proveryai-db --remote",
+    "deploy:cloudflare": "npm run build && wrangler deploy --config dist/server/wrangler.json --name proveryai-homework"
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",

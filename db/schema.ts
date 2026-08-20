@@ -1,4 +1,74 @@
-// Intentionally empty by default.
-// Add Drizzle tables here when the site actually needs a database.
-// See examples/d1/db/schema.ts for an opt-in example.
-export {};
+import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+
+export const teachers = sqliteTable("teachers", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull(),
+  name: text("name").notNull(),
+  passwordHash: text("password_hash").notNull(),
+  passwordSalt: text("password_salt").notNull(),
+  createdAt: integer("created_at").notNull(),
+}, (table) => [uniqueIndex("idx_teachers_email").on(table.email)]);
+
+export const sessions = sqliteTable("sessions", {
+  id: text("id").primaryKey(),
+  teacherId: text("teacher_id").notNull().references(() => teachers.id, { onDelete: "cascade" }),
+  expiresAt: integer("expires_at").notNull(),
+  createdAt: integer("created_at").notNull(),
+}, (table) => [index("idx_sessions_teacher_id").on(table.teacherId), index("idx_sessions_expires_at").on(table.expiresAt)]);
+
+export const assignments = sqliteTable("assignments", {
+  id: text("id").primaryKey(),
+  teacherId: text("teacher_id").notNull().references(() => teachers.id, { onDelete: "cascade" }),
+  publicToken: text("public_token").notNull(),
+  title: text("title").notNull(),
+  subject: text("subject").notNull(),
+  groupName: text("group_name").notNull(),
+  dueAt: integer("due_at"),
+  status: text("status", { enum: ["draft", "active", "closed"] }).notNull().default("active"),
+  createdAt: integer("created_at").notNull(),
+}, (table) => [
+  uniqueIndex("idx_assignments_public_token").on(table.publicToken),
+  index("idx_assignments_teacher_created").on(table.teacherId, table.createdAt),
+]);
+
+export const questions = sqliteTable("questions", {
+  id: text("id").primaryKey(),
+  assignmentId: text("assignment_id").notNull().references(() => assignments.id, { onDelete: "cascade" }),
+  sortOrder: integer("sort_order").notNull(),
+  type: text("type", { enum: ["test", "text"] }).notNull(),
+  prompt: text("prompt").notNull(),
+  correctAnswer: text("correct_answer").notNull(),
+  optionsJson: text("options_json").notNull().default("[]"),
+  acceptedAnswersJson: text("accepted_answers_json").notNull().default("[]"),
+  points: integer("points").notNull().default(1),
+}, (table) => [index("idx_questions_assignment_order").on(table.assignmentId, table.sortOrder)]);
+
+export const submissions = sqliteTable("submissions", {
+  id: text("id").primaryKey(),
+  assignmentId: text("assignment_id").notNull().references(() => assignments.id, { onDelete: "cascade" }),
+  studentName: text("student_name").notNull(),
+  studentCode: text("student_code"),
+  score: integer("score").notNull().default(0),
+  maxScore: integer("max_score").notNull().default(0),
+  status: text("status", { enum: ["graded", "review"] }).notNull(),
+  submittedAt: integer("submitted_at").notNull(),
+}, (table) => [
+  index("idx_submissions_assignment_submitted").on(table.assignmentId, table.submittedAt),
+  index("idx_submissions_student_code").on(table.studentCode),
+]);
+
+export const answers = sqliteTable("answers", {
+  id: text("id").primaryKey(),
+  submissionId: text("submission_id").notNull().references(() => submissions.id, { onDelete: "cascade" }),
+  questionId: text("question_id").notNull().references(() => questions.id, { onDelete: "cascade" }),
+  answerText: text("answer_text").notNull(),
+  score: integer("score").notNull().default(0),
+  confidence: integer("confidence").notNull(),
+  status: text("status", { enum: ["correct", "incorrect", "review"] }).notNull(),
+  feedback: text("feedback").notNull(),
+  reviewedAt: integer("reviewed_at"),
+}, (table) => [
+  index("idx_answers_submission_id").on(table.submissionId),
+  index("idx_answers_question_id").on(table.questionId),
+  index("idx_answers_status").on(table.status),
+]);

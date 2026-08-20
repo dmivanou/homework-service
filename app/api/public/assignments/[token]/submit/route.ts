@@ -1,0 +1,35 @@
+import { getD1 } from "@/db";
+import { cleanText, error, json, readJson, sameOrigin } from "@/lib/api";
+import { gradeAnswer } from "@/lib/grading";
+
+type Context = { params: Promise<{ token: string }> };
+type Body = { studentName?: string; studentCode?: string; answers?: Array<{ questionId?: string; text?: string }> };
+type AssignmentRow = { id: string; status: string };
+type QuestionRow = { id: string; type: "test" | "text"; correct_answer: string; accepted_answers_json: string; points: number };
+
+export async function POST(request: Request, context: Context) {
+  if (!sameOrigin(request)) return error("Недопустимый источник запроса", 403);
+  const { token } = await context.params; const body = await readJson<Body>(request);
+  const studentName = cleanText(body?.studentName, 100); const studentCode = cleanText(body?.studentCode, 40) || null;
+  if (studentName.length < 2) return error("Укажите имя и фамилию");
+  const submittedAnswers = Array.isArray(body?.answers) ? body.answers : [];
+  const d1 = getD1();
+  const assignment = await d1.prepare("SELECT id, status FROM assignments WHERE public_token = ? LIMIT 1").bind(token).first<AssignmentRow>();
+  if (!assignment || assignment.status !== "active") return error("Задание не найдено или уже закрыто", 404);
+  const questions = await d1.prepare("SELECT id, type, correct_answer, accepted_answers_json, points FROM questions WHERE assignment_id = ? ORDER BY sort_order").bind(assignment.id).all<QuestionRow>();
+  if (!questions.results.length) return error("В задании нет вопросов", 409);
+
+  const answerMap = new Map(submittedAnswers.map(answer => [answer.questionId, cleanText(answer.text, 2000)]));
+  if (questions.results.some(question => !answerMap.get(question.id))) return error("Ответьте на все вопросы");
+  const graded = questions.results.map(question => {
+    const text = answerMap.get(question.id) ?? "";
+    const result = gradeAnswer({ type: question.type, answer: text, correctAnswer: question.correct_answer, acceptedAnswers: JSON.parse(question.accepted_answers_json), points: question.points });
+    return { id: crypto.randomUUID(), questionId: question.id, text, ...result, points: question.points };
+  });
+  const submissionId = crypto.randomUUID(); const score = graded.reduce((sum, item) => sum + item.score, 0); const maxScore = graded.reduce((sum, item) => sum + item.points, 0); const needsReview = graded.some(item => item.status === "review");
+  await d1.batch([
+    d1.prepare("INSERT INTO submissions (id, assignment_id, student_name, student_code, score, max_score, status, submitted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(submissionId, assignment.id, studentName, studentCode, score, maxScore, needsReview ? "review" : "graded", Date.now()),
+    ...graded.map(item => d1.prepare("INSERT INTO answers (id, submission_id, question_id, answer_text, score, confidence, status, feedback, reviewed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)").bind(item.id, submissionId, item.questionId, item.text, item.score, item.confidence, item.status, item.feedback)),
+  ]);
+  return json({ submission: { id: submissionId, score, maxScore, status: needsReview ? "review" : "graded", answers: graded.map(item => ({ questionId: item.questionId, status: item.status, score: item.score, confidence: item.confidence, feedback: item.feedback })) } }, 201);
+}

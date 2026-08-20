@@ -13,6 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://proveryai-homework.dimaivanov7718.workers.dev"),
   title: "Проверяй — проверка домашних заданий",
   description: "Быстрая проверка домашних заданий с понятным контролем преподавателя.",
   manifest: "/manifest.webmanifest",
