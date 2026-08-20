@@ -38,11 +38,21 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    const hadServiceWorker = "serviceWorker" in navigator && Boolean(navigator.serviceWorker.controller);
+    let reloadingForUpdate = false;
+    const onControllerChange = () => {
+      if (!hadServiceWorker || reloadingForUpdate) return;
+      reloadingForUpdate = true;
+      window.location.reload();
+    };
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
+      navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => undefined);
+    }
     api<{ user: User }>("/api/auth/me").then(data => { setUser(data.user); return loadData(); }).catch(() => undefined).finally(() => setAuthLoading(false));
     const onInstall = (event: Event) => { event.preventDefault(); setInstallEvent(event); };
     window.addEventListener("beforeinstallprompt", onInstall);
-    return () => window.removeEventListener("beforeinstallprompt", onInstall);
+    return () => { window.removeEventListener("beforeinstallprompt", onInstall); if ("serviceWorker" in navigator) navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange); };
   }, [loadData]);
 
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(""), 2800); return () => window.clearTimeout(timer); }, [toast]);
@@ -176,7 +186,13 @@ function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (pay
       setImported(result.questions);
       setImportSummary(`${result.format}: ${result.summary}`);
       if (!title.trim()) setTitle(result.title);
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось распознать PDF"); }
+    } catch (error) {
+      const text = error instanceof Error ? error.message : "Не удалось распознать PDF";
+      if (/dynamically imported module|loading chunk|importing a module script failed/i.test(text)) {
+        setMessage("Приложение обновилось. Перезагружаем страницу — после этого выберите PDF ещё раз.");
+        window.setTimeout(() => window.location.reload(), 900);
+      } else setMessage(text);
+    }
     finally { setImportBusy(false); }
   };
   const submit = async (event: FormEvent) => {

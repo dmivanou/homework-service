@@ -1,3 +1,5 @@
+import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
+
 export type ImportedQuestion = {
   type: "test" | "text";
   prompt: string;
@@ -24,7 +26,6 @@ const plain = (value: string) => clean(value).replace(/[’‘]/g, "'").replace(
 const comparable = (value: string) => plain(value).toLocaleLowerCase("en-US").replace(/[^\p{L}\p{N}]+/gu, "");
 
 async function readPdf(file: File): Promise<PdfDocument> {
-  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   if (typeof window !== "undefined" && !pdfjs.GlobalWorkerOptions.workerSrc) {
     pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
   }
