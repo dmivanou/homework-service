@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { importPdfPair, type ImportedQuestion } from "@/lib/pdf-import";
 
 type View = "overview" | "assignments" | "students";
 type User = { id: string; email: string; name: string; role: "admin" | "teacher" };
@@ -116,11 +117,74 @@ function Stat({ value, label }: { value: number; label: string }) { return <div 
 
 function Students({ students, submissions }: { students: Student[]; submissions: number }) { return <div className="page-stack"><section className="stats-row"><Stat value={students.length} label="Учеников" /><Stat value={submissions} label="Всего ответов" /><Stat value={students.filter(item => Date.now() - item.lastSubmittedAt < 86400000).length} label="Активны сегодня" /></section><section className="section-block large"><div className="section-heading"><div><h3>Ученики</h3><p>Список формируется из отправленных работ</p></div></div>{students.length ? <div className="student-table"><div className="table-head"><span>УЧЕНИК</span><span>РАБОТ</span><span>СРЕДНИЙ РЕЗУЛЬТАТ</span></div>{students.map((item, index) => <div className="student-row" key={`${item.name}-${item.code ?? index}`}><div className={`student ${["purple", "coral", "blue", "mint"][index % 4]}`}>{initials(item.name)}</div><strong>{item.name}</strong><span>{item.submissions}</span><b>{item.maxScore ? `${Math.round(item.score / item.maxScore * 100)}%` : "—"}</b></div>)}</div> : <div className="empty-inline"><span>♙</span><div><strong>Пока нет учеников</strong><p>Они появятся здесь после отправки задания.</p></div></div>}</section></div>; }
 
-type CreatePayload = { title: string; subject: string; groupName: string; dueAt: string | null; questions: Array<{ type: "test" | "text"; prompt: string; correctAnswer: string; options: string[]; acceptedAnswers: string[]; points: number }> };
+type CreatePayload = { title: string; subject: string; groupName: string; dueAt: string | null; questions: ImportedQuestion[] };
 function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (payload: CreatePayload) => Promise<void> }) {
-  const [type, setType] = useState<"test" | "text">("test"); const [title, setTitle] = useState(""); const [subject, setSubject] = useState("Русский язык"); const [groupName, setGroupName] = useState("7А класс"); const [question, setQuestion] = useState(""); const [correct, setCorrect] = useState(""); const [accepted, setAccepted] = useState(""); const [options, setOptions] = useState(["", "", ""]); const [dueAt, setDueAt] = useState(""); const [busy, setBusy] = useState(false); const [message, setMessage] = useState(""); const valid = title.trim() && question.trim() && correct.trim() && (type === "text" || options.every(Boolean));
-  const submit = async (event: FormEvent) => { event.preventDefault(); if (!valid) return; setBusy(true); setMessage(""); try { await onCreate({ title, subject, groupName, dueAt: dueAt ? new Date(dueAt).toISOString() : null, questions: [{ type, prompt: question, correctAnswer: correct, options: type === "test" ? options : [], acceptedAnswers: type === "text" ? accepted.split(/[;\n]+/).map(value => value.trim()).filter(Boolean) : [], points: 1 }] }); } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось создать задание"); setBusy(false); } };
-  return <div className="modal-backdrop" onMouseDown={onClose}><section className="modal create-modal" onMouseDown={event => event.stopPropagation()}><header><div><span className="modal-step">НОВОЕ ЗАДАНИЕ</span><h2>Что будем проверять?</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><form onSubmit={submit}><div className="type-choice"><button type="button" className={type === "test" ? "selected" : ""} onClick={() => setType("test")}><span>ABC</span><strong>Тест</strong><small>Один вариант ответа</small></button><button type="button" className={type === "text" ? "selected" : ""} onClick={() => setType("text")}><span>Aa</span><strong>Своими словами</strong><small>Автоматическая оценка</small></button></div><div className="form-grid"><label className="wide">Название задания<input value={title} onChange={event => setTitle(event.target.value)} placeholder="Например, Причастный оборот" autoFocus /></label><label>Предмет<input value={subject} onChange={event => setSubject(event.target.value)} /></label><label>Класс<input value={groupName} onChange={event => setGroupName(event.target.value)} /></label><label className="wide">Срок выполнения<input type="datetime-local" value={dueAt} onChange={event => setDueAt(event.target.value)} /></label><label className="wide">Вопрос<textarea value={question} onChange={event => setQuestion(event.target.value)} placeholder="Введите вопрос для ученика" /></label>{type === "test" && <div className="wide options-editor"><label>Варианты ответа</label>{options.map((option, index) => <div key={index}><span>{String.fromCharCode(65 + index)}</span><input value={option} onChange={event => setOptions(options.map((value, itemIndex) => itemIndex === index ? event.target.value : value))} placeholder={`Вариант ${index + 1}`} /></div>)}</div>}<label className="wide">{type === "test" ? "Правильный вариант (точно как выше)" : "Эталонный короткий ответ"}<input value={correct} onChange={event => setCorrect(event.target.value)} placeholder={type === "test" ? "Скопируйте правильный вариант" : "Например, x = 4"} /><small className="hint">Система не учитывает регистр, пробелы и знаки препинания.</small></label>{type === "text" && <label className="wide">Допустимые варианты ответа <small className="hint">Необязательно. Каждый вариант — с новой строки или через точку с запятой.</small><textarea value={accepted} onChange={event => setAccepted(event.target.value)} placeholder={"Например:\nx равен 4\nответ: 4"} /></label>}{message && <div className="form-error wide">{message}</div>}</div><footer><button type="button" className="secondary" onClick={onClose}>Отмена</button><button className="primary" disabled={!valid || busy}>{busy ? "Создаём…" : "Создать и получить ссылку →"}</button></footer></form></section></div>;
+  const [method, setMethod] = useState<"pdf" | "manual">("pdf");
+  const [type, setType] = useState<"test" | "text">("test");
+  const [title, setTitle] = useState("");
+  const [subject, setSubject] = useState("Английский язык");
+  const [groupName, setGroupName] = useState("ЦТ");
+  const [question, setQuestion] = useState("");
+  const [correct, setCorrect] = useState("");
+  const [accepted, setAccepted] = useState("");
+  const [options, setOptions] = useState(["", "", ""]);
+  const [dueAt, setDueAt] = useState("");
+  const [practiceFile, setPracticeFile] = useState<File | null>(null);
+  const [keysFile, setKeysFile] = useState<File | null>(null);
+  const [imported, setImported] = useState<ImportedQuestion[]>([]);
+  const [importSummary, setImportSummary] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [importBusy, setImportBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const manualValid = question.trim() && correct.trim() && (type === "text" || options.every(Boolean));
+  const valid = Boolean(title.trim() && subject.trim() && groupName.trim() && (method === "pdf" ? imported.length : manualValid));
+
+  const choosePractice = (file: File | null) => { setPracticeFile(file); setImported([]); setImportSummary(""); setMessage(""); };
+  const chooseKeys = (file: File | null) => { setKeysFile(file); setImported([]); setImportSummary(""); setMessage(""); };
+  const recognize = async () => {
+    if (!practiceFile || !keysFile) return;
+    setImportBusy(true); setMessage(""); setImported([]); setImportSummary("");
+    try {
+      const result = await importPdfPair(practiceFile, keysFile);
+      setImported(result.questions);
+      setImportSummary(`${result.format}: ${result.summary}`);
+      if (!title.trim()) setTitle(result.title);
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось распознать PDF"); }
+    finally { setImportBusy(false); }
+  };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault(); if (!valid) return; setBusy(true); setMessage("");
+    const questions: ImportedQuestion[] = method === "pdf" ? imported : [{
+      type,
+      prompt: question,
+      correctAnswer: correct,
+      options: type === "test" ? options : [],
+      acceptedAnswers: type === "text" ? accepted.split(/[;\n]+/).map(value => value.trim()).filter(Boolean) : [],
+      points: 1,
+    }];
+    try { await onCreate({ title, subject, groupName, dueAt: dueAt ? new Date(dueAt).toISOString() : null, questions }); }
+    catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось создать задание"); setBusy(false); }
+  };
+
+  return <div className="modal-backdrop" onMouseDown={onClose}><section className="modal create-modal import-modal" onMouseDown={event => event.stopPropagation()}><header><div><span className="modal-step">НОВОЕ ЗАДАНИЕ</span><h2>{method === "pdf" ? "Загрузите задание и ключи" : "Что будем проверять?"}</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><form onSubmit={submit}>
+    <div className="creation-method" role="tablist" aria-label="Способ создания"><button type="button" role="tab" aria-selected={method === "pdf"} className={method === "pdf" ? "selected" : ""} onClick={() => { setMethod("pdf"); setMessage(""); }}>Из двух PDF</button><button type="button" role="tab" aria-selected={method === "manual"} className={method === "manual" ? "selected" : ""} onClick={() => { setMethod("manual"); setMessage(""); }}>Вручную</button></div>
+    {method === "manual" && <div className="type-choice"><button type="button" className={type === "test" ? "selected" : ""} onClick={() => setType("test")}><span>ABC</span><strong>Тест</strong><small>Один вариант ответа</small></button><button type="button" className={type === "text" ? "selected" : ""} onClick={() => setType("text")}><span>Aa</span><strong>Своими словами</strong><small>Автоматическая оценка</small></button></div>}
+    <div className="form-grid">
+      <label className="wide">Название задания<input value={title} onChange={event => setTitle(event.target.value)} placeholder="Например, Questions Practice" autoFocus /></label><label>Предмет<input value={subject} onChange={event => setSubject(event.target.value)} /></label><label>Класс<input value={groupName} onChange={event => setGroupName(event.target.value)} /></label><label className="wide">Срок выполнения<input type="datetime-local" value={dueAt} onChange={event => setDueAt(event.target.value)} /></label>
+      {method === "pdf" ? <>
+        <div className="wide pdf-pair"><PdfPicker label="1. Задание для учеников" hint="REVISION или PRACTICE" file={practiceFile} onChange={choosePractice} /><PdfPicker label="2. Файл с ответами" hint="KEYS" file={keysFile} onChange={chooseKeys} /></div>
+        <div className="wide import-actions"><button type="button" className="recognize-button" disabled={!practiceFile || !keysFile || importBusy} onClick={recognize}>{importBusy ? "Распознаём страницы…" : imported.length ? "Распознать заново" : "Распознать вопросы"}</button><span>PDF обрабатываются на вашем устройстве и не сохраняются.</span></div>
+        {imported.length > 0 && <div className="wide import-preview"><div className="import-success"><span>✓</span><div><strong>{imported.length} вопросов готовы</strong><small>{importSummary}</small></div></div><div className="preview-list">{imported.slice(0, 6).map((item, index) => <div key={index}><b>{index + 1}</b><p>{item.prompt}</p><span>{item.type === "test" ? `${item.options.length} вариантов` : "Короткий ответ"}</span><em>Ответ: {item.correctAnswer}</em></div>)}</div>{imported.length > 6 && <p className="preview-more">И ещё {imported.length - 6} вопросов. Все они будут опубликованы в этом порядке.</p>}</div>}
+      </> : <>
+        <label className="wide">Вопрос<textarea value={question} onChange={event => setQuestion(event.target.value)} placeholder="Введите вопрос для ученика" /></label>{type === "test" && <div className="wide options-editor"><label>Варианты ответа</label>{options.map((option, index) => <div key={index}><span>{String.fromCharCode(65 + index)}</span><input value={option} onChange={event => setOptions(options.map((value, itemIndex) => itemIndex === index ? event.target.value : value))} placeholder={`Вариант ${index + 1}`} /></div>)}</div>}<label className="wide">{type === "test" ? "Правильный вариант (точно как выше)" : "Эталонный короткий ответ"}<input value={correct} onChange={event => setCorrect(event.target.value)} placeholder={type === "test" ? "Скопируйте правильный вариант" : "Например, x = 4"} /><small className="hint">Система не учитывает регистр, пробелы и знаки препинания.</small></label>{type === "text" && <label className="wide">Допустимые варианты ответа <small className="hint">Необязательно. Каждый вариант - с новой строки или через точку с запятой.</small><textarea value={accepted} onChange={event => setAccepted(event.target.value)} placeholder={"Например:\nx равен 4\nответ: 4"} /></label>}
+      </>}
+      {message && <div className="form-error wide">{message}</div>}
+    </div><footer><button type="button" className="secondary" onClick={onClose}>Отмена</button><button className="primary" disabled={!valid || busy}>{busy ? "Создаём…" : method === "pdf" ? `Создать ${imported.length || ""} вопросов и получить ссылку →` : "Создать и получить ссылку →"}</button></footer>
+  </form></section></div>;
+}
+
+function PdfPicker({ label, hint, file, onChange }: { label: string; hint: string; file: File | null; onChange: (file: File | null) => void }) {
+  return <label className={`pdf-picker ${file ? "has-file" : ""}`}><input type="file" accept="application/pdf,.pdf" onChange={event => onChange(event.target.files?.[0] ?? null)} /><span className="pdf-icon">PDF</span><strong>{file?.name ?? label}</strong><small>{file ? `${Math.max(1, Math.round(file.size / 1024))} КБ` : hint}</small><em>{file ? "Заменить" : "Выбрать файл"}</em></label>;
 }
 
 function initials(name: string) { return name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]?.toUpperCase()).join("") || "У"; }

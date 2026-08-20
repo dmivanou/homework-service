@@ -37,7 +37,7 @@ export async function POST(request: Request) {
   const title = cleanText(body?.title, 140);
   const subject = cleanText(body?.subject, 80);
   const groupName = cleanText(body?.groupName, 80);
-  const questionInputs = Array.isArray(body?.questions) ? body.questions.slice(0, 50) : [];
+  const questionInputs = Array.isArray(body?.questions) ? body.questions.slice(0, 200) : [];
   if (!title || !subject || !groupName) return error("Заполните название, предмет и класс");
   if (!questionInputs.length) return error("Добавьте хотя бы один вопрос");
 
