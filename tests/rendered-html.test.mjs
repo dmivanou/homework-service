@@ -36,6 +36,7 @@ test("ships an installable PWA shell", async () => {
   assert.match(serviceWorker, /caches\.open/);
   await access(new URL("../public/icon-192.png", import.meta.url));
   await access(new URL("../public/icon-512.png", import.meta.url));
+  await access(new URL("../public/pdf.min.mjs", import.meta.url));
   await access(new URL("../public/pdf.worker.min.mjs", import.meta.url));
   await access(new URL("../public/og.png", import.meta.url));
   await assert.rejects(access(new URL("../app/_sites-preview/SkeletonPreview.tsx", root)));

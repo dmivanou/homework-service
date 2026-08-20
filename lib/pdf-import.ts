@@ -1,5 +1,3 @@
-import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
-
 export type ImportedQuestion = {
   type: "test" | "text";
   prompt: string;
@@ -20,12 +18,22 @@ type PdfRun = { text: string; x: number; width: number; bold: boolean };
 type PdfLine = { text: string; boldText: string; page: number; y: number; runs: PdfRun[] };
 type PdfDocument = { text: string; lines: PdfLine[]; pages: number };
 type Block = { number: number; text: string; boldText: string; lines: PdfLine[] };
+type PdfJs = typeof import("pdfjs-dist/legacy/build/pdf.mjs");
+
+let pdfJsPromise: Promise<PdfJs> | null = null;
+
+function loadPdfJs() {
+  const moduleUrl = "/pdf.min.mjs";
+  pdfJsPromise ??= import(/* @vite-ignore */ moduleUrl) as Promise<PdfJs>;
+  return pdfJsPromise;
+}
 
 const clean = (value: string) => value.replace(/\s+/g, " ").trim();
 const plain = (value: string) => clean(value).replace(/[’‘]/g, "'").replace(/[–—]/g, "-");
 const comparable = (value: string) => plain(value).toLocaleLowerCase("en-US").replace(/[^\p{L}\p{N}]+/gu, "");
 
 async function readPdf(file: File): Promise<PdfDocument> {
+  const pdfjs = await loadPdfJs();
   if (typeof window !== "undefined" && !pdfjs.GlobalWorkerOptions.workerSrc) {
     pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
   }
