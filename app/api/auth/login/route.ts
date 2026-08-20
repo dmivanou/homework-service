@@ -24,5 +24,5 @@ export async function POST(request: Request) {
   }
   await clearLoginFailures(limit.key);
   const cookie = await createSession(request, teacher.id);
-  return json({ user: { id: teacher.id, email: teacher.email, name: teacher.name } }, 200, { "Set-Cookie": cookie });
+  return json({ user: { id: teacher.id, email: teacher.email, name: teacher.name, role: teacher.role } }, 200, { "Set-Cookie": cookie });
 }

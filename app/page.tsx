@@ -3,7 +3,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 
 type View = "overview" | "assignments" | "review" | "students";
-type User = { id: string; email: string; name: string };
+type User = { id: string; email: string; name: string; role: "admin" | "teacher" };
 type Assignment = { id: string; publicToken: string; title: string; subject: string; groupName: string; dueAt: number | null; status: string; createdAt: number; submitted: number; review: number; questionCount: number };
 type ReviewItem = { id: string; submissionId: string; studentName: string; assignmentTitle: string; question: string; answerText: string; correctAnswer: string; confidence: number; points: number; submittedAt: number };
 type Student = { name: string; code: string | null; submissions: number; score: number; maxScore: number; lastSubmittedAt: number };
@@ -25,6 +25,7 @@ export default function Home() {
   const [reviewItems, setReviewItems] = useState<ReviewItem[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
+  const [inviteUrl, setInviteUrl] = useState("");
   const [toast, setToast] = useState("");
   const [installEvent, setInstallEvent] = useState<Event | null>(null);
 
@@ -54,6 +55,15 @@ export default function Home() {
     try { await navigator.clipboard.writeText(url); setToast("Ссылка для учеников скопирована"); } catch { window.open(url, "_blank", "noopener,noreferrer"); }
   };
   const logout = async () => { await api("/api/auth/logout", { method: "POST", body: "{}" }); setUser(null); };
+  const inviteTeacher = async () => {
+    try {
+      const data = await api<{ invite: { token: string } }>("/api/teacher-invites", { method: "POST", body: "{}" });
+      const url = `${window.location.origin}/invite/${data.invite.token}`;
+      setInviteUrl(url);
+      await navigator.clipboard.writeText(url).catch(() => undefined);
+      setToast("Ссылка-приглашение создана и скопирована");
+    } catch (error) { setToast(error instanceof Error ? error.message : "Не удалось создать приглашение"); }
+  };
   const totalSubmissions = assignments.reduce((sum, item) => sum + item.submitted, 0);
 
   return <main className="app-shell">
@@ -68,21 +78,26 @@ export default function Home() {
       <div className="sidebar-bottom"><button className="install-link" onClick={installApp}><NavIcon>↓</NavIcon>Установить PWA</button><div className="profile"><div className="avatar">{initials(user.name)}</div><div><strong>{user.name}</strong><span>{user.email}</span></div><button onClick={logout} aria-label="Выйти">↪</button></div></div>
     </aside>
     <section className="workspace">
-      <header className="topbar"><div><p className="eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</p><h1>{view === "overview" ? `Добрый день, ${user.name.split(" ")[0]}!` : view === "assignments" ? "Задания" : view === "review" ? "Проверка ответов" : "Ученики"}</h1></div><div className="top-actions"><button className="icon-button" aria-label="Уведомления">♢<span /></button><button className="primary" onClick={() => setCreateOpen(true)}>＋ Новое задание</button></div></header>
+      <header className="topbar"><div><p className="eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</p><h1>{view === "overview" ? `Добрый день, ${user.name.split(" ")[0]}!` : view === "assignments" ? "Задания" : view === "review" ? "Проверка ответов" : "Ученики"}</h1></div><div className="top-actions">{user.role === "admin" && <button className="invite-action" onClick={inviteTeacher}>＋ Преподаватель</button>}<button className="primary" onClick={() => setCreateOpen(true)}>＋ Новое задание</button></div></header>
       {view === "overview" && <Overview assignments={assignments} reviewCount={reviewItems.length} students={students} onCreate={() => setCreateOpen(true)} onReview={() => setView("review")} onShare={share} />}
       {view === "assignments" && <Assignments assignments={assignments} onCreate={() => setCreateOpen(true)} onShare={share} />}
       {view === "review" && <Review items={reviewItems} onResolve={async (id, decision) => { await api(`/api/review/${id}`, { method: "PATCH", body: JSON.stringify({ decision }) }); setReviewItems(items => items.filter(item => item.id !== id)); setToast(decision === "correct" ? "Ответ засчитан" : "Ответ не засчитан"); await loadData(); }} />}
       {view === "students" && <Students students={students} submissions={totalSubmissions} />}
     </section>
     {createOpen && <CreateTask onClose={() => setCreateOpen(false)} onCreate={async payload => { const data = await api<{ assignment: Assignment }>("/api/assignments", { method: "POST", body: JSON.stringify(payload) }); setAssignments(items => [data.assignment, ...items]); setCreateOpen(false); setView("assignments"); setToast("Задание создано — ссылка готова"); }} />}
+    {inviteUrl && <InviteModal url={inviteUrl} onClose={() => setInviteUrl("")} onCopy={async () => { await navigator.clipboard.writeText(inviteUrl); setToast("Ссылка скопирована"); }} />}
     {toast && <div className="toast" role="status"><span>✓</span>{toast}</div>}
   </main>;
 }
 
 function LoadingScreen() { return <main className="loading-page"><span className="brand-mark">п</span><p>Загружаем рабочее пространство…</p></main>; }
 
+function InviteModal({ url, onClose, onCopy }: { url: string; onClose: () => void; onCopy: () => Promise<void> }) {
+  return <div className="modal-backdrop"><section className="modal invite-modal"><header><div><span className="modal-step">ОДНОРАЗОВОЕ ПРИГЛАШЕНИЕ</span><h2>Новый преподаватель</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><div className="invite-content"><p>Отправьте эту ссылку Свете. Она сама укажет имя, email и пароль. Приглашение действует 7 дней и только один раз.</p><input value={url} readOnly aria-label="Ссылка-приглашение" /><button className="primary" onClick={onCopy}>Скопировать ссылку</button></div></section></div>;
+}
+
 function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) => void }) {
-  const [mode, setMode] = useState<"register" | "login">("register"); const [name, setName] = useState(""); const [email, setEmail] = useState(""); const [password, setPassword] = useState(""); const [message, setMessage] = useState(""); const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<"register" | "login">("login"); const [name, setName] = useState(""); const [email, setEmail] = useState(""); const [password, setPassword] = useState(""); const [message, setMessage] = useState(""); const [busy, setBusy] = useState(false);
   const submit = async (event: FormEvent) => { event.preventDefault(); setBusy(true); setMessage(""); try { const data = await api<{ user: User }>(`/api/auth/${mode}`, { method: "POST", body: JSON.stringify({ name, email, password }) }); onAuthenticated(data.user); } catch (error) { const text = error instanceof Error ? error.message : "Не удалось войти"; setMessage(text); if (text.includes("уже зарегистрирован")) setMode("login"); } finally { setBusy(false); } };
   return <main className="auth-page"><section className="auth-story"><div className="brand auth-brand"><span className="brand-mark">п</span><span>Проверяй</span></div><div><span className="ai-pill">ДЛЯ ПРЕПОДАВАТЕЛЯ</span><h1>Домашние задания<br />без рутины</h1><p>Создавайте задания, делитесь одной ссылкой и проверяйте только спорные ответы.</p></div><div className="auth-proof"><strong>✓</strong><span>Тесты проверяются автоматически<br /><small>Данные хранятся в общей защищённой базе</small></span></div></section><section className="auth-panel"><form onSubmit={submit}><span className="modal-step">{mode === "register" ? "ПЕРВЫЙ ЗАПУСК" : "СНОВА ЗДРАВСТВУЙТЕ"}</span><h2>{mode === "register" ? "Создайте аккаунт" : "Войдите в аккаунт"}</h2><p>{mode === "register" ? "Первый аккаунт станет владельцем приложения." : "Используйте данные преподавателя."}</p>{mode === "register" && <label>Имя<input value={name} onChange={event => setName(event.target.value)} placeholder="Светлана" autoComplete="name" /></label>}<label>Email<input type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="teacher@example.com" autoComplete="email" /></label><label>Пароль<input type="password" minLength={8} value={password} onChange={event => setPassword(event.target.value)} placeholder="Минимум 8 символов" autoComplete={mode === "register" ? "new-password" : "current-password"} /></label>{message && <div className="form-error">{message}</div>}<button className="primary auth-submit" disabled={busy}>{busy ? "Подождите…" : mode === "register" ? "Создать аккаунт →" : "Войти →"}</button><button type="button" className="auth-switch" onClick={() => { setMode(mode === "register" ? "login" : "register"); setMessage(""); }}>{mode === "register" ? "Аккаунт уже есть? Войти" : "Первый запуск? Создать владельца"}</button></form></section></main>;
 }

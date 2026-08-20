@@ -1,4 +1,4 @@
-const CACHE = "proveryai-v2";
+const CACHE = "proveryai-v3";
 const APP_SHELL = ["/", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", (event) => {

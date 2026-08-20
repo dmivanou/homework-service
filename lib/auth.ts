@@ -86,7 +86,7 @@ export async function getTeacher(request: Request) {
   const token = parseCookie(request);
   if (!token) return null;
   const id = await sha256(token);
-  const row = await getDb().select({ id: teachers.id, email: teachers.email, name: teachers.name })
+  const row = await getDb().select({ id: teachers.id, email: teachers.email, name: teachers.name, role: teachers.role })
     .from(sessions).innerJoin(teachers, eq(sessions.teacherId, teachers.id))
     .where(and(eq(sessions.id, id), gt(sessions.expiresAt, Date.now()))).limit(1);
   return row[0] ?? null;

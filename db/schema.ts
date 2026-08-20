@@ -4,10 +4,24 @@ export const teachers = sqliteTable("teachers", {
   id: text("id").primaryKey(),
   email: text("email").notNull(),
   name: text("name").notNull(),
+  role: text("role", { enum: ["admin", "teacher"] }).notNull().default("teacher"),
   passwordHash: text("password_hash").notNull(),
   passwordSalt: text("password_salt").notNull(),
   createdAt: integer("created_at").notNull(),
 }, (table) => [uniqueIndex("idx_teachers_email").on(table.email)]);
+
+export const teacherInvites = sqliteTable("teacher_invites", {
+  id: text("id").primaryKey(),
+  invitedBy: text("invited_by").notNull().references(() => teachers.id, { onDelete: "cascade" }),
+  tokenHash: text("token_hash").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+  usedAt: integer("used_at"),
+  createdAt: integer("created_at").notNull(),
+}, (table) => [
+  uniqueIndex("idx_teacher_invites_token_hash").on(table.tokenHash),
+  index("idx_teacher_invites_invited_by").on(table.invitedBy),
+  index("idx_teacher_invites_expires_at").on(table.expiresAt),
+]);
 
 export const sessions = sqliteTable("sessions", {
   id: text("id").primaryKey(),
