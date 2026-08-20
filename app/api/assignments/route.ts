@@ -6,10 +6,10 @@ import { publicToken } from "@/lib/ids";
 
 type QuestionInput = { type?: "test" | "text"; prompt?: string; correctAnswer?: string; options?: string[]; acceptedAnswers?: string[]; points?: number };
 type Body = { title?: string; subject?: string; groupName?: string; dueAt?: string | number | null; questions?: QuestionInput[] };
-type AssignmentRow = { id: string; public_token: string; title: string; subject: string; group_name: string; due_at: number | null; status: string; created_at: number; submitted: number; review: number; question_count: number };
+type AssignmentRow = { id: string; public_token: string; title: string; subject: string; group_name: string; due_at: number | null; status: string; created_at: number; submitted: number; question_count: number };
 
 function mapAssignment(row: AssignmentRow) {
-  return { id: row.id, publicToken: row.public_token, title: row.title, subject: row.subject, groupName: row.group_name, dueAt: row.due_at, status: row.status, createdAt: row.created_at, submitted: Number(row.submitted), review: Number(row.review), questionCount: Number(row.question_count) };
+  return { id: row.id, publicToken: row.public_token, title: row.title, subject: row.subject, groupName: row.group_name, dueAt: row.due_at, status: row.status, createdAt: row.created_at, submitted: Number(row.submitted), questionCount: Number(row.question_count) };
 }
 
 export async function GET(request: Request) {
@@ -18,12 +18,10 @@ export async function GET(request: Request) {
   const result = await getD1().prepare(`
     SELECT a.id, a.public_token, a.title, a.subject, a.group_name, a.due_at, a.status, a.created_at,
       COUNT(DISTINCT s.id) AS submitted,
-      COUNT(DISTINCT CASE WHEN ans.status = 'review' THEN ans.id END) AS review,
       COUNT(DISTINCT q.id) AS question_count
     FROM assignments a
     LEFT JOIN questions q ON q.assignment_id = a.id
     LEFT JOIN submissions s ON s.assignment_id = a.id
-    LEFT JOIN answers ans ON ans.submission_id = s.id
     WHERE a.teacher_id = ?
     GROUP BY a.id
     ORDER BY a.created_at DESC
@@ -60,5 +58,5 @@ export async function POST(request: Request) {
     d1.prepare("INSERT INTO assignments (id, teacher_id, public_token, title, subject, group_name, due_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)").bind(id, teacher.id, token, title, subject, groupName, dueAt, createdAt),
     ...cleaned.map(question => d1.prepare("INSERT INTO questions (id, assignment_id, sort_order, type, prompt, correct_answer, options_json, accepted_answers_json, points) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(question.id, id, question.sortOrder, question.type, question.prompt, question.correctAnswer, JSON.stringify(question.options), JSON.stringify(question.acceptedAnswers), question.points)),
   ]);
-  return json({ assignment: { id, publicToken: token, title, subject, groupName, dueAt, status: "active", createdAt, submitted: 0, review: 0, questionCount: cleaned.length } }, 201);
+  return json({ assignment: { id, publicToken: token, title, subject, groupName, dueAt, status: "active", createdAt, submitted: 0, questionCount: cleaned.length } }, 201);
 }
