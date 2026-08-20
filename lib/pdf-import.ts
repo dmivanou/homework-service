@@ -23,7 +23,7 @@ type PdfJs = typeof import("pdfjs-dist/legacy/build/pdf.mjs");
 let pdfJsPromise: Promise<PdfJs> | null = null;
 
 function loadPdfJs() {
-  const moduleUrl = "/pdf.min.mjs";
+  const moduleUrl = "/pdf.min.mjs?v=5.4.149";
   pdfJsPromise ??= import(/* @vite-ignore */ moduleUrl) as Promise<PdfJs>;
   return pdfJsPromise;
 }
