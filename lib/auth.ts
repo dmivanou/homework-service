@@ -1,4 +1,5 @@
 import { and, eq, gt } from "drizzle-orm";
+import { env } from "cloudflare:workers";
 import { getDb } from "@/db";
 import { sessions, teachers } from "@/db/schema";
 
@@ -22,10 +23,22 @@ async function sha256(value: string) {
   return base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(value))));
 }
 
+function getPasswordPepper() {
+  const value = (env as typeof env & { AUTH_PEPPER?: string }).AUTH_PEPPER;
+  if (!value || value.length < 32) throw new Error("AUTH_PEPPER is unavailable or too short");
+  return value;
+}
+
 async function derivePassword(password: string, salt: string) {
-  const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: encoder.encode(salt), iterations: 310_000 }, key, 256);
-  return base64url(new Uint8Array(bits));
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(getPasswordPepper()),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(`${salt}\0${password}`));
+  return `hmac-v1.${base64url(new Uint8Array(signature))}`;
 }
 
 function constantTimeEqual(left: string, right: string) {

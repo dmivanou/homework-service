@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, readdir } from "node:fs/promises";
 import test from "node:test";
 
 const root = new URL("../", import.meta.url);
@@ -41,8 +41,10 @@ test("ships an installable PWA shell", async () => {
 });
 
 test("includes the durable D1 schema", async () => {
-  const migration = await readFile(new URL("../drizzle/0000_pretty_rhodey.sql", import.meta.url), "utf8");
-  for (const table of ["teachers", "sessions", "assignments", "questions", "submissions", "answers"]) {
+  const migrationDir = new URL("../drizzle/", import.meta.url);
+  const migrationNames = (await readdir(migrationDir)).filter((name) => name.endsWith(".sql")).sort();
+  const migration = (await Promise.all(migrationNames.map((name) => readFile(new URL(name, migrationDir), "utf8")))).join("\n");
+  for (const table of ["teachers", "sessions", "auth_attempts", "assignments", "questions", "submissions", "answers"]) {
     assert.ok(migration.includes("CREATE TABLE `" + table + "`"));
   }
   assert.match(migration, /idx_assignments_public_token/);

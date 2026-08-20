@@ -4,6 +4,7 @@ import handler from "vinext/server/app-router-entry";
 
 interface Env {
   ASSETS: Fetcher;
+  AUTH_PEPPER: string;
   DB: D1Database;
   IMAGES: {
     input(stream: ReadableStream): {

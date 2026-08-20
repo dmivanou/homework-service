@@ -23,7 +23,7 @@ npm run db:migrate:local
 npm run dev
 ```
 
-Приложение откроется на `http://localhost:3000`.
+Для локальной регистрации добавьте в игнорируемый Git-файл `.dev.vars` строку `AUTH_PEPPER=<случайный секрет длиной не менее 32 символов>`. Приложение откроется на `http://localhost:3000`.
 
 ## Проверка
 
@@ -33,14 +33,15 @@ npm test
 
 ## Публикация в Cloudflare
 
-После авторизации Wrangler и создания базы `proveryai-db` укажите её ID в `wrangler.jsonc`, затем выполните:
+После авторизации Wrangler и создания базы `proveryai-db` укажите её ID в `wrangler.jsonc`, создайте секрет `AUTH_PEPPER`, затем выполните:
 
 ```bash
+openssl rand -hex 32 | npx wrangler secret put AUTH_PEPPER --name proveryai-homework
 npm run db:migrate:remote
 npm run deploy:cloudflare
 ```
 
-Первый аккаунт необходимо создавать уже на опубликованном домене: он становится владельцем приложения.
+Секрет нельзя сохранять в Git. Первый аккаунт необходимо создавать уже на опубликованном домене: он становится владельцем приложения.
 
 ## Структура данных
 

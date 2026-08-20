@@ -16,6 +16,14 @@ export const sessions = sqliteTable("sessions", {
   createdAt: integer("created_at").notNull(),
 }, (table) => [index("idx_sessions_teacher_id").on(table.teacherId), index("idx_sessions_expires_at").on(table.expiresAt)]);
 
+export const authAttempts = sqliteTable("auth_attempts", {
+  key: text("key").primaryKey(),
+  attempts: integer("attempts").notNull().default(0),
+  windowStartedAt: integer("window_started_at").notNull(),
+  blockedUntil: integer("blocked_until").notNull().default(0),
+  updatedAt: integer("updated_at").notNull(),
+}, (table) => [index("idx_auth_attempts_updated_at").on(table.updatedAt)]);
+
 export const assignments = sqliteTable("assignments", {
   id: text("id").primaryKey(),
   teacherId: text("teacher_id").notNull().references(() => teachers.id, { onDelete: "cascade" }),
