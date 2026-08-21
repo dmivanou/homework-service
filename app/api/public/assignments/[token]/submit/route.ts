@@ -36,9 +36,33 @@ export async function POST(request: Request, context: Context) {
     return { id: crypto.randomUUID(), questionId: question.id, text, ...result, points: question.points };
   });
   const submissionId = crypto.randomUUID(); const score = graded.reduce((sum, item) => sum + item.score, 0); const maxScore = graded.reduce((sum, item) => sum + item.points, 0);
+  const answerRows = graded.map(item => ({
+    id: item.id,
+    questionId: item.questionId,
+    text: item.text,
+    score: item.score,
+    confidence: item.confidence,
+    status: item.status,
+    feedback: item.feedback,
+  }));
+  const answerChunks = Array.from({ length: Math.ceil(answerRows.length / 40) }, (_, index) => answerRows.slice(index * 40, (index + 1) * 40));
+  const insertAnswers = d1.prepare(`
+    INSERT INTO answers (id, submission_id, question_id, answer_text, score, confidence, status, feedback, reviewed_at)
+    SELECT
+      json_extract(value, '$.id'),
+      ?,
+      json_extract(value, '$.questionId'),
+      json_extract(value, '$.text'),
+      CAST(json_extract(value, '$.score') AS INTEGER),
+      CAST(json_extract(value, '$.confidence') AS INTEGER),
+      json_extract(value, '$.status'),
+      json_extract(value, '$.feedback'),
+      NULL
+    FROM json_each(?)
+  `);
   await d1.batch([
     d1.prepare("INSERT INTO submissions (id, assignment_id, student_name, student_code, score, max_score, status, submitted_at) VALUES (?, ?, ?, ?, ?, ?, 'graded', ?)").bind(submissionId, assignment.id, studentName, studentCode, score, maxScore, Date.now()),
-    ...graded.map(item => d1.prepare("INSERT INTO answers (id, submission_id, question_id, answer_text, score, confidence, status, feedback, reviewed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)").bind(item.id, submissionId, item.questionId, item.text, item.score, item.confidence, item.status, item.feedback)),
+    ...answerChunks.map(rows => insertAnswers.bind(submissionId, JSON.stringify(rows))),
   ]);
   return json({ submission: { id: submissionId, score, maxScore, status: "graded", answers: graded.map(item => ({ questionId: item.questionId, status: item.status, score: item.score, confidence: item.confidence, feedback: item.feedback })) } }, 201);
 }

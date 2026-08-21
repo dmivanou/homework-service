@@ -71,9 +71,34 @@ export async function POST(request: Request) {
   if (body?.dueAt) { const parsed = typeof body.dueAt === "number" ? body.dueAt : Date.parse(body.dueAt); if (Number.isFinite(parsed)) dueAt = parsed; }
   const id = crypto.randomUUID(); const token = publicToken(); const createdAt = Date.now(); const d1 = getD1();
   if (dueAt !== null && dueAt <= createdAt) return error("Срок выполнения должен быть в будущем");
+  const questionRows = cleaned.map(question => ({
+    id: question.id,
+    sortOrder: question.sortOrder,
+    type: question.type,
+    prompt: question.prompt,
+    correctAnswer: question.correctAnswer,
+    optionsJson: JSON.stringify(question.options),
+    acceptedAnswersJson: JSON.stringify(question.acceptedAnswers),
+    points: question.points,
+  }));
+  const questionChunks = Array.from({ length: Math.ceil(questionRows.length / 40) }, (_, index) => questionRows.slice(index * 40, (index + 1) * 40));
+  const insertQuestions = d1.prepare(`
+    INSERT INTO questions (id, assignment_id, sort_order, type, prompt, correct_answer, options_json, accepted_answers_json, points)
+    SELECT
+      json_extract(value, '$.id'),
+      ?,
+      CAST(json_extract(value, '$.sortOrder') AS INTEGER),
+      json_extract(value, '$.type'),
+      json_extract(value, '$.prompt'),
+      json_extract(value, '$.correctAnswer'),
+      json_extract(value, '$.optionsJson'),
+      json_extract(value, '$.acceptedAnswersJson'),
+      CAST(json_extract(value, '$.points') AS INTEGER)
+    FROM json_each(?)
+  `);
   await d1.batch([
     d1.prepare("INSERT INTO assignments (id, teacher_id, public_token, title, subject, group_name, instructions_text, due_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)").bind(id, teacher.id, token, title, subject, groupName, instructionsText, dueAt, createdAt),
-    ...cleaned.map(question => d1.prepare("INSERT INTO questions (id, assignment_id, sort_order, type, prompt, correct_answer, options_json, accepted_answers_json, points) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(question.id, id, question.sortOrder, question.type, question.prompt, question.correctAnswer, JSON.stringify(question.options), JSON.stringify(question.acceptedAnswers), question.points)),
+    ...questionChunks.map(rows => insertQuestions.bind(id, JSON.stringify(rows))),
   ]);
   return json({ assignment: { id, publicToken: token, title, subject, groupName, dueAt, status: "active", createdAt, submitted: 0, questionCount: cleaned.length, ownerName: teacher.name, ownerEmail: teacher.email } }, 201);
 }
