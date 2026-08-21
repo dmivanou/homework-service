@@ -15,7 +15,10 @@ function mapAssignment(row: AssignmentRow) {
 export async function GET(request: Request) {
   const teacher = await getTeacher(request);
   if (!teacher) return error("Требуется вход", 401);
-  const result = await getD1().prepare(`
+  const d1 = getD1();
+  await d1.prepare("UPDATE assignments SET status = 'closed' WHERE teacher_id = ? AND status = 'active' AND due_at IS NOT NULL AND due_at <= ?")
+    .bind(teacher.id, Date.now()).run();
+  const result = await d1.prepare(`
     SELECT a.id, a.public_token, a.title, a.subject, a.group_name, a.due_at, a.status, a.created_at,
       COUNT(DISTINCT s.id) AS submitted,
       COUNT(DISTINCT q.id) AS question_count
@@ -54,6 +57,7 @@ export async function POST(request: Request) {
   let dueAt: number | null = null;
   if (body?.dueAt) { const parsed = typeof body.dueAt === "number" ? body.dueAt : Date.parse(body.dueAt); if (Number.isFinite(parsed)) dueAt = parsed; }
   const id = crypto.randomUUID(); const token = publicToken(); const createdAt = Date.now(); const d1 = getD1();
+  if (dueAt !== null && dueAt <= createdAt) return error("Срок выполнения должен быть в будущем");
   await d1.batch([
     d1.prepare("INSERT INTO assignments (id, teacher_id, public_token, title, subject, group_name, due_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)").bind(id, teacher.id, token, title, subject, groupName, dueAt, createdAt),
     ...cleaned.map(question => d1.prepare("INSERT INTO questions (id, assignment_id, sort_order, type, prompt, correct_answer, options_json, accepted_answers_json, points) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(question.id, id, question.sortOrder, question.type, question.prompt, question.correctAnswer, JSON.stringify(question.options), JSON.stringify(question.acceptedAnswers), question.points)),

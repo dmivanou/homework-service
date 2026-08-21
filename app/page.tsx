@@ -8,6 +8,8 @@ type User = { id: string; email: string; name: string; role: "admin" | "teacher"
 type Assignment = { id: string; publicToken: string; title: string; subject: string; groupName: string; dueAt: number | null; status: string; createdAt: number; submitted: number; questionCount: number };
 type AssignmentQuestion = { id: string; sortOrder: number; type: "test" | "text"; prompt: string; correctAnswer: string; options: string[]; acceptedAnswers: string[]; points: number };
 type AssignmentDetail = Omit<Assignment, "submitted" | "questionCount"> & { questions: AssignmentQuestion[] };
+type SubmissionAnswer = { id: string; questionId: string; sortOrder: number; prompt: string; correctAnswer: string; answerText: string; score: number; points: number; confidence: number; status: "correct" | "incorrect" | "review"; feedback: string };
+type AssignmentSubmission = { id: string; studentName: string; studentCode: string | null; score: number; maxScore: number; status: "graded" | "review"; submittedAt: number; answers: SubmissionAnswer[] };
 type Student = { name: string; code: string | null; submissions: number; score: number; maxScore: number; lastSubmittedAt: number };
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
@@ -29,7 +31,9 @@ export default function Home() {
   const [deleteCandidate, setDeleteCandidate] = useState<Assignment | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [detailAssignment, setDetailAssignment] = useState<AssignmentDetail | null>(null);
+  const [detailSubmissions, setDetailSubmissions] = useState<AssignmentSubmission[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [inviteUrl, setInviteUrl] = useState("");
   const [toast, setToast] = useState("");
   const [installEvent, setInstallEvent] = useState<Event | null>(null);
@@ -51,7 +55,7 @@ export default function Home() {
     };
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
-      navigator.serviceWorker.register("/sw.js?v=7", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => undefined);
+      navigator.serviceWorker.register("/sw.js?v=8", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => undefined);
     }
     api<{ user: User }>("/api/auth/me").then(data => { setUser(data.user); return loadData(); }).catch(() => undefined).finally(() => setAuthLoading(false));
     const onInstall = (event: Event) => { event.preventDefault(); setInstallEvent(event); };
@@ -71,9 +75,14 @@ export default function Home() {
   };
   const openAssignment = async (assignment: Assignment) => {
     setDetailLoading(true);
+    setDetailSubmissions([]);
     try {
-      const data = await api<{ assignment: AssignmentDetail }>(`/api/assignments/${assignment.id}`);
-      setDetailAssignment(data.assignment);
+      const [detailData, submissionData] = await Promise.all([
+        api<{ assignment: AssignmentDetail }>(`/api/assignments/${assignment.id}`),
+        api<{ submissions: AssignmentSubmission[] }>(`/api/assignments/${assignment.id}/submissions`),
+      ]);
+      setDetailAssignment(detailData.assignment);
+      setDetailSubmissions(submissionData.submissions);
     } catch (error) {
       setToast(error instanceof Error ? error.message : "Не удалось открыть задание");
     } finally {
@@ -123,15 +132,16 @@ export default function Home() {
       <div className="sidebar-bottom"><button className="install-link" onClick={installApp}><NavIcon>↓</NavIcon>Установить PWA</button><div className="profile"><div className="avatar">{initials(user.name)}</div><div><strong>{user.name}</strong><span>{user.email}</span></div><button onClick={logout} aria-label="Выйти">↪</button></div></div>
     </aside>
     <section className="workspace">
-      <header className="topbar"><div><p className="eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</p><h1>{view === "overview" ? `Добрый день, ${user.name.split(" ")[0]}!` : view === "assignments" ? "Задания" : "Результаты"}</h1></div><div className="top-actions">{user.role === "admin" && <button className="invite-action" aria-label="Добавить преподавателя" onClick={inviteTeacher}>＋ Преподаватель</button>}<button className="primary" aria-label="Новое задание" onClick={() => setCreateOpen(true)}>＋ Новое задание</button></div></header>
+      <header className="topbar"><div><p className="eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</p><h1>{view === "overview" ? `Добрый день, ${user.name.split(" ")[0]}!` : view === "assignments" ? "Задания" : "Результаты"}</h1></div><div className="top-actions"><button className="settings-action" aria-label="Настройки аккаунта" title="Настройки аккаунта" onClick={() => setSettingsOpen(true)}>⚙</button>{user.role === "admin" && <button className="invite-action" aria-label="Добавить преподавателя" onClick={inviteTeacher}>＋ Преподаватель</button>}<button className="primary" aria-label="Новое задание" onClick={() => setCreateOpen(true)}>＋ Новое задание</button></div></header>
       {view === "overview" && <Overview assignments={activeAssignments} students={students} submissions={totalSubmissions} onCreate={() => setCreateOpen(true)} onResults={() => setView("students")} onOpen={openAssignment} onShare={share} onStatus={updateAssignmentStatus} onDelete={setDeleteCandidate} />}
       {view === "assignments" && <Assignments assignments={assignments} onCreate={() => setCreateOpen(true)} onOpen={openAssignment} onShare={share} onStatus={updateAssignmentStatus} onDelete={setDeleteCandidate} />}
       {view === "students" && <Students students={students} submissions={totalSubmissions} />}
     </section>
     {createOpen && <CreateTask onClose={() => setCreateOpen(false)} onCreate={async payload => { const data = await api<{ assignment: Assignment }>("/api/assignments", { method: "POST", body: JSON.stringify(payload) }); setAssignments(items => [data.assignment, ...items]); setCreateOpen(false); setView("assignments"); setToast("Задание создано — ссылка готова"); }} />}
     {inviteUrl && <InviteModal url={inviteUrl} onClose={() => setInviteUrl("")} onCopy={async () => { await navigator.clipboard.writeText(inviteUrl); setToast("Ссылка скопирована"); }} />}
-    {detailAssignment && <AssignmentDetailModal assignment={detailAssignment} onClose={() => setDetailAssignment(null)} onShare={() => share(detailAssignment)} />}
+    {detailAssignment && <AssignmentDetailModal assignment={detailAssignment} submissions={detailSubmissions} onClose={() => setDetailAssignment(null)} onShare={() => share(detailAssignment)} />}
     {detailLoading && <div className="detail-loading" role="status"><span className="brand-mark">п</span><strong>Открываем задание…</strong></div>}
+    {settingsOpen && <AccountSettingsModal user={user} onClose={() => setSettingsOpen(false)} onToast={setToast} />}
     {deleteCandidate && <DeleteAssignmentModal assignment={deleteCandidate} busy={deleteBusy} onClose={() => !deleteBusy && setDeleteCandidate(null)} onDelete={deleteAssignment} />}
     {toast && <div className="toast" role="status"><span>✓</span>{toast}</div>}
   </main>;
@@ -143,22 +153,86 @@ function InviteModal({ url, onClose, onCopy }: { url: string; onClose: () => voi
   return <div className="modal-backdrop"><section className="modal invite-modal"><header><div><span className="modal-step">ОДНОРАЗОВОЕ ПРИГЛАШЕНИЕ</span><h2>Новый преподаватель</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><div className="invite-content"><p>Отправьте эту ссылку Свете. Она сама укажет имя, email и пароль. Приглашение действует 7 дней и только один раз.</p><input value={url} readOnly aria-label="Ссылка-приглашение" /><button className="primary" onClick={onCopy}>Скопировать ссылку</button></div></section></div>;
 }
 
-function AssignmentDetailModal({ assignment, onClose, onShare }: { assignment: AssignmentDetail; onClose: () => void; onShare: () => void }) {
+function AccountSettingsModal({ user, onClose, onToast }: { user: User; onClose: () => void; onToast: (message: string) => void }) {
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [resetEmail, setResetEmail] = useState("");
+  const [resetUrl, setResetUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+
+  const changePassword = async (event: FormEvent) => {
+    event.preventDefault();
+    if (newPassword !== confirmation) { setMessage("Новые пароли не совпадают"); return; }
+    setBusy(true); setMessage("");
+    try {
+      await api("/api/auth/password", { method: "POST", body: JSON.stringify({ currentPassword, newPassword }) });
+      setCurrentPassword(""); setNewPassword(""); setConfirmation("");
+      onToast("Пароль изменён, остальные сеансы завершены");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось изменить пароль"); }
+    finally { setBusy(false); }
+  };
+
+  const createResetLink = async () => {
+    setBusy(true); setMessage(""); setResetUrl("");
+    try {
+      const data = await api<{ reset: { token: string } }>("/api/password-resets", { method: "POST", body: JSON.stringify({ email: resetEmail }) });
+      const url = `${window.location.origin}/reset/${data.reset.token}`;
+      setResetUrl(url);
+      await navigator.clipboard.writeText(url).catch(() => undefined);
+      onToast("Ссылка восстановления создана и скопирована");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось создать ссылку"); }
+    finally { setBusy(false); }
+  };
+
+  return <div className="modal-backdrop"><section className="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title"><header><div><span className="modal-step">АККАУНТ</span><h2 id="settings-title">Настройки доступа</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><div className="settings-content"><div className="settings-profile"><span className="avatar">{initials(user.name)}</span><div><strong>{user.name}</strong><small>{user.email}</small></div><em>{user.role === "admin" ? "Администратор" : "Преподаватель"}</em></div><form className="password-form" onSubmit={changePassword}><div><span>СМЕНА ПАРОЛЯ</span><p>После изменения все другие устройства выйдут из аккаунта.</p></div><label>Текущий пароль<input type="password" value={currentPassword} onChange={event => setCurrentPassword(event.target.value)} autoComplete="current-password" required /></label><div className="password-grid"><label>Новый пароль<input type="password" minLength={8} value={newPassword} onChange={event => setNewPassword(event.target.value)} autoComplete="new-password" required /></label><label>Повторите пароль<input type="password" minLength={8} value={confirmation} onChange={event => setConfirmation(event.target.value)} autoComplete="new-password" required /></label></div><button className="primary" disabled={busy}>Изменить пароль</button></form>{user.role === "admin" && <section className="admin-reset"><div><span>ВОССТАНОВЛЕНИЕ ДОСТУПА</span><p>Создайте одноразовую ссылку для преподавателя. Она действует 30 минут.</p></div><div className="reset-row"><input type="email" value={resetEmail} onChange={event => setResetEmail(event.target.value)} placeholder="teacher@example.com" aria-label="Email преподавателя" /><button type="button" onClick={createResetLink} disabled={busy || !resetEmail}>Создать ссылку</button></div>{resetUrl && <div className="reset-link"><input value={resetUrl} readOnly aria-label="Ссылка восстановления" /><button type="button" onClick={async () => { await navigator.clipboard.writeText(resetUrl); onToast("Ссылка скопирована"); }}>Копировать</button></div>}</section>}{message && <div className="form-error">{message}</div>}</div></section></div>;
+}
+
+function csvCell(value: string | number) { return `"${String(value).replace(/"/g, '""')}"`; }
+function exportSubmissions(assignment: AssignmentDetail, submissions: AssignmentSubmission[]) {
+  const headers = ["Ученик", "Код", "Отправлено", "Балл", "Максимум", "Процент", "№ вопроса", "Вопрос", "Ответ ученика", "Правильный ответ", "Статус", "Баллы за вопрос"];
+  const rows = submissions.flatMap(submission => submission.answers.map((answer, index) => [
+    submission.studentName,
+    submission.studentCode ?? "",
+    new Date(submission.submittedAt).toLocaleString("ru-RU"),
+    submission.score,
+    submission.maxScore,
+    submission.maxScore ? Math.round(submission.score / submission.maxScore * 100) : 0,
+    index + 1,
+    answer.prompt,
+    answer.answerText,
+    answer.correctAnswer,
+    answer.status === "correct" ? "Верно" : answer.status === "incorrect" ? "Ошибка" : "Требует проверки",
+    `${answer.score}/${answer.points}`,
+  ]));
+  const content = `\uFEFF${[headers, ...rows].map(row => row.map(csvCell).join(";")).join("\r\n")}`;
+  const url = URL.createObjectURL(new Blob([content], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${assignment.title.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "") || "results"}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function AssignmentDetailModal({ assignment, submissions, onClose, onShare }: { assignment: AssignmentDetail; submissions: AssignmentSubmission[]; onClose: () => void; onShare: () => void }) {
+  const [tab, setTab] = useState<"questions" | "submissions">("questions");
+  const [openSubmission, setOpenSubmission] = useState<string | null>(submissions[0]?.id ?? null);
   return <div className="modal-backdrop"><section className="modal assignment-detail-modal" role="dialog" aria-modal="true" aria-labelledby="assignment-detail-title"><header><div><span className="modal-step">СОДЕРЖИМОЕ ЗАДАНИЯ</span><h2 id="assignment-detail-title">{assignment.title}</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><div className="assignment-detail-content">
     <div className="assignment-detail-summary"><div><small>ПРЕДМЕТ</small><strong>{assignment.subject}</strong></div><div><small>КЛАСС</small><strong>{assignment.groupName}</strong></div><div><small>ВОПРОСОВ</small><strong>{assignment.questions.length}</strong></div><div><small>СРОК</small><strong>{formatDue(assignment.dueAt)}</strong></div></div>
-    <div className="assignment-detail-note"><span>i</span><p>Показано распознанное содержимое загруженных PDF. Исходные файлы не сохраняются на сервере.</p></div>
-    <div className="assignment-question-list">{assignment.questions.map((question, index) => <article className="assignment-question-card" key={question.id}><div className="assignment-question-heading"><span>{index + 1}</span><div><small>{question.type === "test" ? "ВЫБОР ОТВЕТА" : "КОРОТКИЙ ОТВЕТ"}</small><b>{question.points} {question.points === 1 ? "балл" : "балла"}</b></div></div><h3>{question.prompt}</h3>{question.type === "test" ? <div className="assignment-options">{question.options.map((option, optionIndex) => { const correct = option === question.correctAnswer; return <div className={correct ? "correct" : ""} key={`${question.id}-${optionIndex}`}><span>{String.fromCharCode(65 + optionIndex)}</span><p>{option}</p>{correct && <b>✓ Правильный</b>}</div>; })}</div> : <div className="assignment-answer"><small>ПРАВИЛЬНЫЙ ОТВЕТ</small><strong>{question.correctAnswer}</strong>{question.acceptedAnswers.length > 0 && <p><span>Также принимаются:</span> {question.acceptedAnswers.join("; ")}</p>}</div>}</article>)}</div>
-  </div><footer><button className="secondary" onClick={onClose}>Закрыть</button><button className="primary" onClick={onShare}>Скопировать ссылку для учеников</button></footer></section></div>;
+    <div className="assignment-detail-tabs" role="tablist"><button type="button" role="tab" aria-selected={tab === "questions"} className={tab === "questions" ? "selected" : ""} onClick={() => setTab("questions")}>Вопросы и ключи <b>{assignment.questions.length}</b></button><button type="button" role="tab" aria-selected={tab === "submissions"} className={tab === "submissions" ? "selected" : ""} onClick={() => setTab("submissions")}>Работы учеников <b>{submissions.length}</b></button></div>
+    {tab === "questions" ? <><div className="assignment-detail-note"><span>i</span><p>Показано распознанное содержимое загруженных PDF. Исходные файлы не сохраняются на сервере.</p></div><div className="assignment-question-list">{assignment.questions.map((question, index) => <article className="assignment-question-card" key={question.id}><div className="assignment-question-heading"><span>{index + 1}</span><div><small>{question.type === "test" ? "ВЫБОР ОТВЕТА" : "КОРОТКИЙ ОТВЕТ"}</small><b>{question.points} {question.points === 1 ? "балл" : "балла"}</b></div></div><h3>{question.prompt}</h3>{question.type === "test" ? <div className="assignment-options">{question.options.map((option, optionIndex) => { const correct = option === question.correctAnswer; return <div className={correct ? "correct" : ""} key={`${question.id}-${optionIndex}`}><span>{String.fromCharCode(65 + optionIndex)}</span><p>{option}</p>{correct && <b>✓ Правильный</b>}</div>; })}</div> : <div className="assignment-answer"><small>ПРАВИЛЬНЫЙ ОТВЕТ</small><strong>{question.correctAnswer}</strong>{question.acceptedAnswers.length > 0 && <p><span>Также принимаются:</span> {question.acceptedAnswers.join("; ")}</p>}</div>}</article>)}</div></> : submissions.length ? <div className="submission-list">{submissions.map(submission => { const expanded = openSubmission === submission.id; const percent = submission.maxScore ? Math.round(submission.score / submission.maxScore * 100) : 0; return <article className="submission-card" key={submission.id}><button type="button" className="submission-summary" aria-expanded={expanded} onClick={() => setOpenSubmission(expanded ? null : submission.id)}><span className="student mint">{initials(submission.studentName)}</span><div><strong>{submission.studentName}</strong><small>{submission.studentCode ? `Код: ${submission.studentCode} · ` : ""}{new Date(submission.submittedAt).toLocaleString("ru-RU")}</small></div><b>{submission.score}/{submission.maxScore}<small>{percent}%</small></b><em>{expanded ? "−" : "+"}</em></button>{expanded && <div className="submission-answers">{submission.answers.map((answer, index) => <div className={`submission-answer ${answer.status}`} key={answer.id}><span>{index + 1}</span><div><h4>{answer.prompt}</h4><p><b>Ответ ученика:</b> {answer.answerText || "—"}</p><p><b>Правильный ответ:</b> {answer.correctAnswer}</p>{answer.feedback && <small>{answer.feedback}</small>}</div><strong>{answer.score}/{answer.points}</strong></div>)}</div>}</article>; })}</div> : <div className="empty-inline"><span>♙</span><div><strong>Работ пока нет</strong><p>Ответы учеников появятся здесь сразу после отправки.</p></div></div>}
+  </div><footer><button className="secondary" onClick={onClose}>Закрыть</button>{submissions.length > 0 && <button className="export-button" onClick={() => exportSubmissions(assignment, submissions)}>Скачать CSV</button>}<button className="primary" onClick={onShare}>Скопировать ссылку</button></footer></section></div>;
 }
 
 function DeleteAssignmentModal({ assignment, busy, onClose, onDelete }: { assignment: Assignment; busy: boolean; onClose: () => void; onDelete: () => Promise<void> }) {
-  return <div className="modal-backdrop" role="presentation" onMouseDown={onClose}><section className="modal delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-assignment-title" onMouseDown={event => event.stopPropagation()}><header><div><span className="modal-step">НЕОБРАТИМОЕ ДЕЙСТВИЕ</span><h2 id="delete-assignment-title">Удалить задание?</h2></div><button className="close" onClick={onClose} aria-label="Закрыть" disabled={busy}>×</button></header><div className="delete-content"><p>Задание <strong>«{assignment.title}»</strong> будет удалено навсегда.</p><div className="delete-summary"><span>{assignment.questionCount}<small>вопросов</small></span><span>{assignment.submitted}<small>результатов</small></span></div>{assignment.submitted > 0 && <div className="delete-warning">Вместе с заданием удалятся ответы учеников и статистика. Восстановить их не получится.</div>}<footer><button className="secondary" onClick={onClose} disabled={busy}>Отмена</button><button className="danger-button" onClick={onDelete} disabled={busy}>{busy ? "Удаляем…" : "Удалить навсегда"}</button></footer></div></section></div>;
+  return <div className="modal-backdrop"><section className="modal delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-assignment-title"><header><div><span className="modal-step">НЕОБРАТИМОЕ ДЕЙСТВИЕ</span><h2 id="delete-assignment-title">Удалить задание?</h2></div><button className="close" onClick={onClose} aria-label="Закрыть" disabled={busy}>×</button></header><div className="delete-content"><p>Задание <strong>«{assignment.title}»</strong> будет удалено навсегда.</p><div className="delete-summary"><span>{assignment.questionCount}<small>вопросов</small></span><span>{assignment.submitted}<small>результатов</small></span></div>{assignment.submitted > 0 && <div className="delete-warning">Вместе с заданием удалятся ответы учеников и статистика. Восстановить их не получится.</div>}<footer><button className="secondary" onClick={onClose} disabled={busy}>Отмена</button><button className="danger-button" onClick={onDelete} disabled={busy}>{busy ? "Удаляем…" : "Удалить навсегда"}</button></footer></div></section></div>;
 }
 
 function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) => void }) {
   const [mode, setMode] = useState<"register" | "login">("login"); const [name, setName] = useState(""); const [email, setEmail] = useState(""); const [password, setPassword] = useState(""); const [message, setMessage] = useState(""); const [busy, setBusy] = useState(false);
   const submit = async (event: FormEvent) => { event.preventDefault(); setBusy(true); setMessage(""); try { const data = await api<{ user: User }>(`/api/auth/${mode}`, { method: "POST", body: JSON.stringify({ name, email, password }) }); onAuthenticated(data.user); } catch (error) { const text = error instanceof Error ? error.message : "Не удалось войти"; setMessage(text); if (text.includes("уже зарегистрирован")) setMode("login"); } finally { setBusy(false); } };
-  return <main className="auth-page"><section className="auth-story"><div className="brand auth-brand"><span className="brand-mark">п</span><span>Проверяй</span></div><div><span className="ai-pill">ДЛЯ ПРЕПОДАВАТЕЛЯ</span><h1>Домашние задания<br />без рутины</h1><p>Создавайте задания, делитесь одной ссылкой и просто отслеживайте готовые результаты.</p></div><div className="auth-proof"><strong>✓</strong><span>Все ответы проверяются автоматически<br /><small>Данные хранятся в общей защищённой базе</small></span></div></section><section className="auth-panel"><form onSubmit={submit}><span className="modal-step">{mode === "register" ? "ПЕРВЫЙ ЗАПУСК" : "СНОВА ЗДРАВСТВУЙТЕ"}</span><h2>{mode === "register" ? "Создайте аккаунт" : "Войдите в аккаунт"}</h2><p>{mode === "register" ? "Первый аккаунт станет владельцем приложения." : "Используйте данные преподавателя."}</p>{mode === "register" && <label>Имя<input value={name} onChange={event => setName(event.target.value)} placeholder="Светлана" autoComplete="name" /></label>}<label>Email<input type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="teacher@example.com" autoComplete="email" /></label><label>Пароль<input type="password" minLength={8} value={password} onChange={event => setPassword(event.target.value)} placeholder="Минимум 8 символов" autoComplete={mode === "register" ? "new-password" : "current-password"} /></label>{message && <div className="form-error">{message}</div>}<button className="primary auth-submit" disabled={busy}>{busy ? "Подождите…" : mode === "register" ? "Создать аккаунт →" : "Войти →"}</button><button type="button" className="auth-switch" onClick={() => { setMode(mode === "register" ? "login" : "register"); setMessage(""); }}>{mode === "register" ? "Аккаунт уже есть? Войти" : "Первый запуск? Создать владельца"}</button></form></section></main>;
+  return <main className="auth-page"><section className="auth-story"><div className="brand auth-brand"><span className="brand-mark">п</span><span>Проверяй</span></div><div><span className="ai-pill">ДЛЯ ПРЕПОДАВАТЕЛЯ</span><h1>Домашние задания<br />без рутины</h1><p>Создавайте задания, делитесь одной ссылкой и просто отслеживайте готовые результаты.</p></div><div className="auth-proof"><strong>✓</strong><span>Все ответы проверяются автоматически<br /><small>Данные хранятся в общей защищённой базе</small></span></div></section><section className="auth-panel"><form onSubmit={submit}><span className="modal-step">{mode === "register" ? "ПЕРВЫЙ ЗАПУСК" : "СНОВА ЗДРАВСТВУЙТЕ"}</span><h2>{mode === "register" ? "Создайте аккаунт" : "Войдите в аккаунт"}</h2><p>{mode === "register" ? "Первый аккаунт станет владельцем приложения." : "Используйте данные преподавателя."}</p>{mode === "register" && <label>Имя<input value={name} onChange={event => setName(event.target.value)} placeholder="Светлана" autoComplete="name" /></label>}<label>Email<input type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="teacher@example.com" autoComplete="email" /></label><label>Пароль<input type="password" minLength={8} value={password} onChange={event => setPassword(event.target.value)} placeholder="Минимум 8 символов" autoComplete={mode === "register" ? "new-password" : "current-password"} /></label>{message && <div className="form-error">{message}</div>}<button className="primary auth-submit" disabled={busy}>{busy ? "Подождите…" : mode === "register" ? "Создать аккаунт →" : "Войти →"}</button><button type="button" className="auth-switch" onClick={() => { setMode(mode === "register" ? "login" : "register"); setMessage(""); }}>{mode === "register" ? "Аккаунт уже есть? Войти" : "Первый запуск? Создать владельца"}</button>{mode === "login" && <p className="forgot-note">Забыли пароль? Попросите администратора создать одноразовую ссылку восстановления.</p>}</form></section></main>;
 }
 
 function NavButton({ active, onClick, icon, label, badge }: { active: boolean; onClick: () => void; icon: string; label: string; badge?: number }) { return <button className={`nav-item ${active ? "active" : ""}`} onClick={onClick}><NavIcon>{icon}</NavIcon>{label}{badge ? <b>{badge}</b> : null}</button>; }
@@ -174,10 +248,27 @@ function TaskCard({ assignment, onOpen, onShare, onStatus, onDelete }: { assignm
 function EmptyTasks({ onCreate }: { onCreate: () => void }) { return <div className="empty-inline"><span>＋</span><div><strong>Создайте первое задание</strong><p>После сохранения появится настоящая ссылка для учеников.</p></div><button onClick={onCreate}>Начать</button></div>; }
 function Activity({ student, tone }: { student: Student; tone: string }) { const result = student.maxScore ? `${Math.round(student.score / student.maxScore * 100)}%` : "—"; return <div className="activity"><div className={`student ${tone}`}>{initials(student.name)}</div><div><strong>{student.name}</strong><p>{student.submissions} отправленных работ</p></div><span className="score good">{result}</span></div>; }
 
-function Assignments({ assignments, onCreate, onOpen, onShare, onStatus, onDelete }: { assignments: Assignment[]; onCreate: () => void; onOpen: (assignment: Assignment) => void; onShare: (assignment: Assignment) => void; onStatus: (assignment: Assignment) => void; onDelete: (assignment: Assignment) => void }) { const checked = assignments.reduce((n, item) => n + item.submitted, 0); const active = assignments.filter(item => item.status === "active").length; return <div className="page-stack"><section className="stats-row"><Stat value={active} label="Активных заданий" /><Stat value={checked} label="Ответов получено" /><Stat value={checked} label="Проверено автоматически" /></section><section className="section-block large"><div className="section-heading"><div><h3>Все задания</h3><p>Откройте задание, чтобы посмотреть вопросы и правильные ответы</p></div><button className="text-button" onClick={onCreate}>＋ Добавить</button></div>{assignments.length ? <div className="task-list">{assignments.map(item => <TaskCard key={item.id} assignment={item} onOpen={onOpen} onShare={onShare} onStatus={onStatus} onDelete={onDelete} />)}</div> : <EmptyTasks onCreate={onCreate} />}</section></div>; }
+function Assignments({ assignments, onCreate, onOpen, onShare, onStatus, onDelete }: { assignments: Assignment[]; onCreate: () => void; onOpen: (assignment: Assignment) => void; onShare: (assignment: Assignment) => void; onStatus: (assignment: Assignment) => void; onDelete: (assignment: Assignment) => void }) {
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("all");
+  const [subject, setSubject] = useState("all");
+  const [group, setGroup] = useState("all");
+  const checked = assignments.reduce((n, item) => n + item.submitted, 0);
+  const active = assignments.filter(item => item.status === "active").length;
+  const subjects = [...new Set(assignments.map(item => item.subject))].sort((a, b) => a.localeCompare(b, "ru"));
+  const groups = [...new Set(assignments.map(item => item.groupName))].sort((a, b) => a.localeCompare(b, "ru"));
+  const normalizedQuery = query.trim().toLocaleLowerCase("ru-RU");
+  const filtered = assignments.filter(item => {
+    const matchesQuery = !normalizedQuery || `${item.title} ${item.subject} ${item.groupName}`.toLocaleLowerCase("ru-RU").includes(normalizedQuery);
+    return matchesQuery && (status === "all" || item.status === status) && (subject === "all" || item.subject === subject) && (group === "all" || item.groupName === group);
+  });
+  const resetFilters = () => { setQuery(""); setStatus("all"); setSubject("all"); setGroup("all"); };
+
+  return <div className="page-stack"><section className="stats-row"><Stat value={active} label="Активных заданий" /><Stat value={checked} label="Ответов получено" /><Stat value={checked} label="Проверено автоматически" /></section><section className="section-block large"><div className="section-heading"><div><h3>Все задания</h3><p>Откройте задание, чтобы посмотреть вопросы и правильные ответы</p></div><button className="text-button" onClick={onCreate}>＋ Добавить</button></div>{assignments.length ? <><div className="assignment-filters"><label className="assignment-search"><span>⌕</span><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Название, предмет или класс" aria-label="Поиск заданий" /></label><select value={status} onChange={event => setStatus(event.target.value)} aria-label="Статус задания"><option value="all">Все статусы</option><option value="active">Активные</option><option value="closed">Закрытые</option></select><select value={subject} onChange={event => setSubject(event.target.value)} aria-label="Предмет"><option value="all">Все предметы</option>{subjects.map(value => <option value={value} key={value}>{value}</option>)}</select><select value={group} onChange={event => setGroup(event.target.value)} aria-label="Класс"><option value="all">Все классы</option>{groups.map(value => <option value={value} key={value}>{value}</option>)}</select></div>{filtered.length ? <div className="task-list">{filtered.map(item => <TaskCard key={item.id} assignment={item} onOpen={onOpen} onShare={onShare} onStatus={onStatus} onDelete={onDelete} />)}</div> : <div className="filter-empty"><span>⌕</span><strong>Задания не найдены</strong><p>Измените запрос или сбросьте фильтры.</p><button onClick={resetFilters}>Сбросить фильтры</button></div>}</> : <EmptyTasks onCreate={onCreate} />}</section></div>;
+}
 function Stat({ value, label }: { value: number; label: string }) { return <div className="stat"><strong>{value}</strong><span>{label}</span></div>; }
 
-function Students({ students, submissions }: { students: Student[]; submissions: number }) { return <div className="page-stack"><section className="stats-row"><Stat value={students.length} label="Учеников" /><Stat value={submissions} label="Всего ответов" /><Stat value={students.filter(item => Date.now() - item.lastSubmittedAt < 86400000).length} label="Активны сегодня" /></section><section className="section-block large"><div className="section-heading"><div><h3>Ученики</h3><p>Список формируется из отправленных работ</p></div></div>{students.length ? <div className="student-table"><div className="table-head"><span>УЧЕНИК</span><span>РАБОТ</span><span>СРЕДНИЙ РЕЗУЛЬТАТ</span></div>{students.map((item, index) => <div className="student-row" key={`${item.name}-${item.code ?? index}`}><div className={`student ${["purple", "coral", "blue", "mint"][index % 4]}`}>{initials(item.name)}</div><strong>{item.name}</strong><span>{item.submissions}</span><b>{item.maxScore ? `${Math.round(item.score / item.maxScore * 100)}%` : "—"}</b></div>)}</div> : <div className="empty-inline"><span>♙</span><div><strong>Пока нет учеников</strong><p>Они появятся здесь после отправки задания.</p></div></div>}</section></div>; }
+function Students({ students, submissions }: { students: Student[]; submissions: number }) { const [currentTime] = useState(() => Date.now()); return <div className="page-stack"><section className="stats-row"><Stat value={students.length} label="Учеников" /><Stat value={submissions} label="Всего ответов" /><Stat value={students.filter(item => currentTime - item.lastSubmittedAt < 86400000).length} label="Активны сегодня" /></section><section className="section-block large"><div className="section-heading"><div><h3>Ученики</h3><p>Список формируется из отправленных работ</p></div></div>{students.length ? <div className="student-table"><div className="table-head"><span>УЧЕНИК</span><span>РАБОТ</span><span>СРЕДНИЙ РЕЗУЛЬТАТ</span></div>{students.map((item, index) => <div className="student-row" key={`${item.name}-${item.code ?? index}`}><div className={`student ${["purple", "coral", "blue", "mint"][index % 4]}`}>{initials(item.name)}</div><strong>{item.name}</strong><span>{item.submissions}</span><b>{item.maxScore ? `${Math.round(item.score / item.maxScore * 100)}%` : "—"}</b></div>)}</div> : <div className="empty-inline"><span>♙</span><div><strong>Пока нет учеников</strong><p>Они появятся здесь после отправки задания.</p></div></div>}</section></div>; }
 
 type CreatePayload = { title: string; subject: string; groupName: string; dueAt: string | null; questions: ImportedQuestion[] };
 function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (payload: CreatePayload) => Promise<void> }) {
@@ -194,21 +285,24 @@ function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (pay
   const [practiceFile, setPracticeFile] = useState<File | null>(null);
   const [keysFile, setKeysFile] = useState<File | null>(null);
   const [imported, setImported] = useState<ImportedQuestion[]>([]);
+  const [editingQuestionIndex, setEditingQuestionIndex] = useState<number | null>(null);
   const [importSummary, setImportSummary] = useState("");
   const [busy, setBusy] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
   const [message, setMessage] = useState("");
   const manualValid = question.trim() && correct.trim() && (type === "text" || options.every(Boolean));
-  const valid = Boolean(title.trim() && subject.trim() && groupName.trim() && (method === "pdf" ? imported.length : manualValid));
+  const importedValid = imported.length > 0 && imported.every(item => item.prompt.trim() && item.correctAnswer.trim() && (item.type === "text" || (item.options.length >= 2 && item.options.every(Boolean) && item.options.includes(item.correctAnswer))));
+  const valid = Boolean(title.trim() && subject.trim() && groupName.trim() && (method === "pdf" ? importedValid : manualValid));
 
-  const choosePractice = (file: File | null) => { setPracticeFile(file); setImported([]); setImportSummary(""); setMessage(""); };
-  const chooseKeys = (file: File | null) => { setKeysFile(file); setImported([]); setImportSummary(""); setMessage(""); };
+  const choosePractice = (file: File | null) => { setPracticeFile(file); setImported([]); setEditingQuestionIndex(null); setImportSummary(""); setMessage(""); };
+  const chooseKeys = (file: File | null) => { setKeysFile(file); setImported([]); setEditingQuestionIndex(null); setImportSummary(""); setMessage(""); };
   const recognize = async () => {
     if (!practiceFile || !keysFile) return;
     setImportBusy(true); setMessage(""); setImported([]); setImportSummary("");
     try {
       const result = await importPdfPair(practiceFile, keysFile);
       setImported(result.questions);
+      setEditingQuestionIndex(null);
       setImportSummary(`${result.format}: ${result.summary}`);
       if (!title.trim()) setTitle(result.title);
     } catch (error) {
@@ -219,6 +313,21 @@ function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (pay
       } else setMessage(text);
     }
     finally { setImportBusy(false); }
+  };
+  const updateImportedQuestion = (index: number, patch: Partial<ImportedQuestion>) => {
+    setImported(items => items.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item));
+  };
+  const updateImportedOption = (questionIndex: number, optionIndex: number, value: string) => {
+    setImported(items => items.map((item, itemIndex) => {
+      if (itemIndex !== questionIndex) return item;
+      const previous = item.options[optionIndex];
+      const nextOptions = item.options.map((option, index) => index === optionIndex ? value : option);
+      return { ...item, options: nextOptions, correctAnswer: item.correctAnswer === previous ? value : item.correctAnswer };
+    }));
+  };
+  const removeImportedQuestion = (index: number) => {
+    setImported(items => items.filter((_, itemIndex) => itemIndex !== index));
+    setEditingQuestionIndex(null);
   };
   const submit = async (event: FormEvent) => {
     event.preventDefault(); if (!valid) return; setBusy(true); setMessage("");
@@ -234,17 +343,17 @@ function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (pay
     catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось создать задание"); setBusy(false); }
   };
 
-  return <div className="modal-backdrop" onMouseDown={onClose}><section className="modal create-modal import-modal" onMouseDown={event => event.stopPropagation()}><header><div><span className="modal-step">НОВОЕ ЗАДАНИЕ</span><h2>{method === "pdf" ? "Загрузите задание и ключи" : "Что будем проверять?"}</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><form onSubmit={submit}>
+  return <div className="modal-backdrop"><section className="modal create-modal import-modal"><header><div><span className="modal-step">НОВОЕ ЗАДАНИЕ</span><h2>{method === "pdf" ? "Загрузите задание и ключи" : "Что будем проверять?"}</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><form onSubmit={submit}>
     <div className="creation-method" role="tablist" aria-label="Способ создания"><button type="button" role="tab" aria-selected={method === "pdf"} className={method === "pdf" ? "selected" : ""} onClick={() => { setMethod("pdf"); setMessage(""); }}>Из двух PDF</button><button type="button" role="tab" aria-selected={method === "manual"} className={method === "manual" ? "selected" : ""} onClick={() => { setMethod("manual"); setMessage(""); }}>Вручную</button></div>
     {method === "manual" && <div className="type-choice"><button type="button" className={type === "test" ? "selected" : ""} onClick={() => setType("test")}><span>ABC</span><strong>Тест</strong><small>Один вариант ответа</small></button><button type="button" className={type === "text" ? "selected" : ""} onClick={() => setType("text")}><span>Aa</span><strong>Своими словами</strong><small>Автоматическая оценка</small></button></div>}
     <div className="form-grid">
-      <label className="wide">Название задания<input value={title} onChange={event => setTitle(event.target.value)} placeholder="Например, Questions Practice" autoFocus /></label><label>Предмет<input value={subject} onChange={event => setSubject(event.target.value)} /></label><label>Класс<input value={groupName} onChange={event => setGroupName(event.target.value)} /></label><label className="wide">Срок выполнения<input type="datetime-local" value={dueAt} onChange={event => setDueAt(event.target.value)} /></label>
+      <label className="wide">Название задания<input value={title} onChange={event => setTitle(event.target.value)} placeholder="Например, Questions Practice" /></label><label>Предмет<input value={subject} onChange={event => setSubject(event.target.value)} /></label><label>Класс<input value={groupName} onChange={event => setGroupName(event.target.value)} /></label><label className="wide">Срок выполнения<input type="datetime-local" value={dueAt} onChange={event => setDueAt(event.target.value)} /></label>
       {method === "pdf" ? <>
         <div className="wide pdf-pair"><PdfPicker label="1. Задание для учеников" hint="REVISION или PRACTICE" file={practiceFile} onChange={choosePractice} /><PdfPicker label="2. Файл с ответами" hint="KEYS" file={keysFile} onChange={chooseKeys} /></div>
         <div className="wide import-actions"><button type="button" className="recognize-button" disabled={!practiceFile || !keysFile || importBusy} onClick={recognize}>{importBusy ? "Распознаём страницы…" : imported.length ? "Распознать заново" : "Распознать вопросы"}</button><span>PDF обрабатываются на вашем устройстве и не сохраняются.</span></div>
-        {imported.length > 0 && <div className="wide import-preview"><div className="import-success"><span>✓</span><div><strong>{imported.length} вопросов готовы</strong><small>{importSummary}</small></div></div><div className="preview-list">{imported.slice(0, 6).map((item, index) => <div key={index}><b>{index + 1}</b><p>{item.prompt}</p><span>{item.type === "test" ? `${item.options.length} вариантов` : "Короткий ответ"}</span><em>Ответ: {item.correctAnswer}</em></div>)}</div>{imported.length > 6 && <p className="preview-more">И ещё {imported.length - 6} вопросов. Все они будут опубликованы в этом порядке.</p>}</div>}
+        {imported.length > 0 && <div className="wide import-preview"><div className="import-success"><span>✓</span><div><strong>{imported.length} вопросов готовы</strong><small>{importSummary} · Проверьте и при необходимости исправьте вопросы</small></div></div><div className="preview-list">{imported.map((item, index) => <div className={editingQuestionIndex === index ? "editing" : ""} key={index}><b>{index + 1}</b><p>{item.prompt}</p><span>{item.type === "test" ? `${item.options.length} вариантов` : "Короткий ответ"}</span><em>Ответ: {item.correctAnswer}</em><button type="button" onClick={() => setEditingQuestionIndex(editingQuestionIndex === index ? null : index)}>{editingQuestionIndex === index ? "Свернуть" : "Изменить"}</button></div>)}</div>{editingQuestionIndex !== null && imported[editingQuestionIndex] && <div className="import-question-editor"><div className="import-editor-heading"><div><span>ВОПРОС {editingQuestionIndex + 1}</span><strong>Исправьте распознанные данные</strong></div><button type="button" onClick={() => setEditingQuestionIndex(null)} aria-label="Свернуть редактор">×</button></div><label>Текст вопроса<textarea value={imported[editingQuestionIndex].prompt} onChange={event => updateImportedQuestion(editingQuestionIndex, { prompt: event.target.value })} /></label>{imported[editingQuestionIndex].type === "test" ? <><div className="import-option-editor"><span className="import-option-label">Варианты ответа</span>{imported[editingQuestionIndex].options.map((option, optionIndex) => <div key={optionIndex}><span>{String.fromCharCode(65 + optionIndex)}</span><input aria-label={`Вариант ${optionIndex + 1}`} value={option} onChange={event => updateImportedOption(editingQuestionIndex, optionIndex, event.target.value)} /></div>)}</div><label>Правильный вариант<select value={imported[editingQuestionIndex].correctAnswer} onChange={event => updateImportedQuestion(editingQuestionIndex, { correctAnswer: event.target.value })}>{imported[editingQuestionIndex].options.map((option, optionIndex) => <option value={option} key={optionIndex}>{option || `Вариант ${optionIndex + 1}`}</option>)}</select></label></> : <><label>Правильный ответ<input value={imported[editingQuestionIndex].correctAnswer} onChange={event => updateImportedQuestion(editingQuestionIndex, { correctAnswer: event.target.value })} /></label><label>Допустимые варианты<textarea value={imported[editingQuestionIndex].acceptedAnswers.join("\n")} onChange={event => updateImportedQuestion(editingQuestionIndex, { acceptedAnswers: event.target.value.split(/\n+/).map(value => value.trim()).filter(Boolean) })} placeholder="Каждый вариант с новой строки" /></label></>}<div className="import-editor-actions"><button type="button" className="secondary-danger" onClick={() => removeImportedQuestion(editingQuestionIndex)}>Удалить вопрос</button><button type="button" className="primary" onClick={() => setEditingQuestionIndex(null)}>Готово</button></div></div>}</div>}
       </> : <>
-        <label className="wide">Вопрос<textarea value={question} onChange={event => setQuestion(event.target.value)} placeholder="Введите вопрос для ученика" /></label>{type === "test" && <div className="wide options-editor"><label>Варианты ответа</label>{options.map((option, index) => <div key={index}><span>{String.fromCharCode(65 + index)}</span><input value={option} onChange={event => setOptions(options.map((value, itemIndex) => itemIndex === index ? event.target.value : value))} placeholder={`Вариант ${index + 1}`} /></div>)}</div>}<label className="wide">{type === "test" ? "Правильный вариант (точно как выше)" : "Эталонный короткий ответ"}<input value={correct} onChange={event => setCorrect(event.target.value)} placeholder={type === "test" ? "Скопируйте правильный вариант" : "Например, x = 4"} /><small className="hint">Система не учитывает регистр, пробелы и знаки препинания.</small></label>{type === "text" && <label className="wide">Допустимые варианты ответа <small className="hint">Необязательно. Каждый вариант - с новой строки или через точку с запятой.</small><textarea value={accepted} onChange={event => setAccepted(event.target.value)} placeholder={"Например:\nx равен 4\nответ: 4"} /></label>}
+        <label className="wide">Вопрос<textarea value={question} onChange={event => setQuestion(event.target.value)} placeholder="Введите вопрос для ученика" /></label>{type === "test" && <div className="wide options-editor"><span className="options-editor-title">Варианты ответа</span>{options.map((option, index) => <div key={index}><span>{String.fromCharCode(65 + index)}</span><input aria-label={`Вариант ${index + 1}`} value={option} onChange={event => setOptions(options.map((value, itemIndex) => itemIndex === index ? event.target.value : value))} placeholder={`Вариант ${index + 1}`} /></div>)}</div>}<label className="wide">{type === "test" ? "Правильный вариант (точно как выше)" : "Эталонный короткий ответ"}<input value={correct} onChange={event => setCorrect(event.target.value)} placeholder={type === "test" ? "Скопируйте правильный вариант" : "Например, x = 4"} /><small className="hint">Система не учитывает регистр, пробелы и знаки препинания.</small></label>{type === "text" && <label className="wide">Допустимые варианты ответа <small className="hint">Необязательно. Каждый вариант - с новой строки или через точку с запятой.</small><textarea value={accepted} onChange={event => setAccepted(event.target.value)} placeholder={"Например:\nx равен 4\nответ: 4"} /></label>}
       </>}
       {message && <div className="form-error wide">{message}</div>}
     </div><footer><button type="button" className="secondary" onClick={onClose}>Отмена</button><button className="primary" disabled={!valid || busy}>{busy ? "Создаём…" : method === "pdf" ? `Создать ${imported.length || ""} вопросов и получить ссылку →` : "Создать и получить ссылку →"}</button></footer>

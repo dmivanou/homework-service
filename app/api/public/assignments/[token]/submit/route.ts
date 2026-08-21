@@ -4,7 +4,7 @@ import { gradeAnswer } from "@/lib/grading";
 
 type Context = { params: Promise<{ token: string }> };
 type Body = { studentName?: string; studentCode?: string; answers?: Array<{ questionId?: string; text?: string }> };
-type AssignmentRow = { id: string; status: string };
+type AssignmentRow = { id: string; status: string; due_at: number | null };
 type QuestionRow = { id: string; type: "test" | "text"; correct_answer: string; accepted_answers_json: string; points: number };
 
 export async function POST(request: Request, context: Context) {
@@ -14,8 +14,12 @@ export async function POST(request: Request, context: Context) {
   if (studentName.length < 2) return error("Укажите имя и фамилию");
   const submittedAnswers = Array.isArray(body?.answers) ? body.answers : [];
   const d1 = getD1();
-  const assignment = await d1.prepare("SELECT id, status FROM assignments WHERE public_token = ? LIMIT 1").bind(token).first<AssignmentRow>();
+  const assignment = await d1.prepare("SELECT id, status, due_at FROM assignments WHERE public_token = ? LIMIT 1").bind(token).first<AssignmentRow>();
   if (!assignment || assignment.status !== "active") return error("Задание не найдено или уже закрыто", 404);
+  if (assignment.due_at !== null && assignment.due_at <= Date.now()) {
+    await d1.prepare("UPDATE assignments SET status = 'closed' WHERE id = ? AND status = 'active'").bind(assignment.id).run();
+    return error("Срок выполнения задания истёк", 410);
+  }
   const questions = await d1.prepare("SELECT id, type, correct_answer, accepted_answers_json, points FROM questions WHERE assignment_id = ? ORDER BY sort_order").bind(assignment.id).all<QuestionRow>();
   if (!questions.results.length) return error("В задании нет вопросов", 409);
 

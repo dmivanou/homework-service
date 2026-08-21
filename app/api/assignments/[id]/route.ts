@@ -4,7 +4,7 @@ import { getTeacher } from "@/lib/auth";
 
 type Context = { params: Promise<{ id: string }> };
 type StatusBody = { status?: "active" | "closed" };
-type AssignmentRow = { id: string; status: string };
+type AssignmentRow = { id: string; status: string; due_at: number | null };
 type AssignmentDetailRow = {
   id: string;
   public_token: string;
@@ -39,7 +39,7 @@ async function ownedAssignment(request: Request, id: string) {
   const teacher = await getTeacher(request);
   if (!teacher) return { teacher: null, assignment: null };
   const assignment = await getD1()
-    .prepare("SELECT id, status FROM assignments WHERE id = ? AND teacher_id = ? LIMIT 1")
+    .prepare("SELECT id, status, due_at FROM assignments WHERE id = ? AND teacher_id = ? LIMIT 1")
     .bind(id, teacher.id)
     .first<AssignmentRow>();
   return { teacher, assignment };
@@ -100,6 +100,9 @@ export async function PATCH(request: Request, context: Context) {
   const body = await readJson<StatusBody>(request);
   if (body?.status !== "active" && body?.status !== "closed") {
     return error("Допустимый статус: active или closed");
+  }
+  if (body.status === "active" && assignment.due_at !== null && assignment.due_at <= Date.now()) {
+    return error("Нельзя открыть задание с истёкшим сроком");
   }
 
   await getD1()

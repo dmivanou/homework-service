@@ -14,6 +14,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    "public/pdf.min.mjs",
+    "public/pdf.worker.min.mjs",
   ]),
   eslint.configs.recommended,
   ...tseslint.configs.recommended,

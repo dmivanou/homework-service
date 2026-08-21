@@ -46,7 +46,7 @@ test("includes the durable D1 schema", async () => {
   const migrationDir = new URL("../drizzle/", import.meta.url);
   const migrationNames = (await readdir(migrationDir)).filter((name) => name.endsWith(".sql")).sort();
   const migration = (await Promise.all(migrationNames.map((name) => readFile(new URL(name, migrationDir), "utf8")))).join("\n");
-  for (const table of ["teachers", "teacher_invites", "sessions", "auth_attempts", "assignments", "questions", "submissions", "answers"]) {
+  for (const table of ["teachers", "teacher_invites", "password_reset_tokens", "sessions", "auth_attempts", "assignments", "questions", "submissions", "answers"]) {
     assert.ok(migration.includes("CREATE TABLE `" + table + "`"));
   }
   assert.match(migration, /idx_assignments_public_token/);

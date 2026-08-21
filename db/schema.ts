@@ -23,6 +23,20 @@ export const teacherInvites = sqliteTable("teacher_invites", {
   index("idx_teacher_invites_expires_at").on(table.expiresAt),
 ]);
 
+export const passwordResetTokens = sqliteTable("password_reset_tokens", {
+  id: text("id").primaryKey(),
+  teacherId: text("teacher_id").notNull().references(() => teachers.id, { onDelete: "cascade" }),
+  createdBy: text("created_by").notNull().references(() => teachers.id, { onDelete: "cascade" }),
+  tokenHash: text("token_hash").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+  usedAt: integer("used_at"),
+  createdAt: integer("created_at").notNull(),
+}, (table) => [
+  uniqueIndex("idx_password_reset_tokens_hash").on(table.tokenHash),
+  index("idx_password_reset_tokens_teacher").on(table.teacherId),
+  index("idx_password_reset_tokens_expires").on(table.expiresAt),
+]);
+
 export const sessions = sqliteTable("sessions", {
   id: text("id").primaryKey(),
   teacherId: text("teacher_id").notNull().references(() => teachers.id, { onDelete: "cascade" }),
