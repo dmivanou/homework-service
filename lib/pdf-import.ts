@@ -12,6 +12,7 @@ export type PdfImportResult = {
   format: string;
   questions: ImportedQuestion[];
   summary: string;
+  warnings?: string[];
 };
 
 type PdfRun = { text: string; x: number; width: number; bold: boolean };
@@ -22,9 +23,19 @@ type PdfJs = typeof import("pdfjs-dist/legacy/build/pdf.mjs");
 
 let pdfJsPromise: Promise<PdfJs> | null = null;
 
+async function importPublicModule(moduleUrl: string) {
+  const response = await fetch(moduleUrl, { cache: "force-cache" });
+  if (!response.ok) throw new Error("Не удалось загрузить модуль распознавания PDF. Обновите страницу и попробуйте снова.");
+  const objectUrl = URL.createObjectURL(new Blob([await response.text()], { type: "text/javascript" }));
+  try {
+    return await import(/* @vite-ignore */ objectUrl) as PdfJs;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 function loadPdfJs() {
-  const moduleUrl = "/pdf.min.mjs?v=5.4.149";
-  pdfJsPromise ??= import(/* @vite-ignore */ moduleUrl) as Promise<PdfJs>;
+  pdfJsPromise ??= importPublicModule("/pdf.min.mjs?v=5.4.149");
   return pdfJsPromise;
 }
 
@@ -300,13 +311,125 @@ function parseQuestions(practice: PdfDocument, keys: PdfDocument): PdfImportResu
   return { title: "Questions Practice", format: "QUESTIONS", questions, summary: `${questions.length} заданий из 6 разделов` };
 }
 
+type GenericOption = { marker: string; text: string };
+type GenericQuestionBlock = { number: string; body: string; boldText: string; options: GenericOption[]; prompt: string };
+
+function genericQuestionBlocks(document: PdfDocument) {
+  const rawBlocks: Array<{ number: string; lines: PdfLine[] }> = [];
+  for (const line of document.lines) {
+    const start = line.text.match(/^\s*(?:(?:question|вопрос)\s+(\d{1,3})\s*[.):]|(\d{1,3})\.)\s+(.+)/i);
+    if (start) {
+      rawBlocks.push({ number: start[1] ?? start[2], lines: [{ ...line, text: start[3] }] });
+    } else if (rawBlocks.length) {
+      rawBlocks[rawBlocks.length - 1].lines.push(line);
+    }
+  }
+
+  return rawBlocks.map(block => {
+    const body = clean(block.lines.map(line => line.text).join(" "));
+    const boldText = clean(block.lines.map(line => line.boldText).filter(Boolean).join(" "));
+    const optionPattern = /(?:^|\s)([A-HА-З]|\d{1,2})\s*[).:]\s+/giu;
+    const matches = [...body.matchAll(optionPattern)];
+    const options: GenericOption[] = [];
+    for (let index = 0; index < matches.length; index++) {
+      const match = matches[index];
+      const leading = match[0].length - match[0].trimStart().length;
+      const markerStart = (match.index ?? 0) + leading;
+      const textStart = (match.index ?? 0) + match[0].length;
+      const next = matches[index + 1];
+      const nextLeading = next ? next[0].length - next[0].trimStart().length : 0;
+      const textEnd = next ? (next.index ?? body.length) + nextLeading : body.length;
+      const value = clean(body.slice(textStart, textEnd));
+      if (value) options.push({ marker: match[1].toUpperCase(), text: value });
+      if (markerStart < 0) break;
+    }
+    const first = matches[0];
+    const firstLeading = first ? first[0].length - first[0].trimStart().length : 0;
+    const promptEnd = first ? (first.index ?? body.length) + firstLeading : body.length;
+    return { number: block.number, body, boldText, options, prompt: clean(body.slice(0, promptEnd)) };
+  }).filter(block => block.prompt && block.options.length >= 2 && block.options.length <= 8);
+}
+
+function genericAnswerMap(document: PdfDocument) {
+  const answers = new Map<string, string>();
+  for (const line of document.lines) {
+    const source = plain(line.text);
+    const pattern = /(?:^|\s)(\d{1,3})\s*(?:[.):]|-|\s)\s*([A-HА-З]|\d{1,2})(?=\s|$)/giu;
+    for (const match of source.matchAll(pattern)) answers.set(String(Number(match[1])), match[2].toUpperCase());
+  }
+  return answers;
+}
+
+function genericCorrectOption(block: GenericQuestionBlock, keyBlock: GenericQuestionBlock | undefined, compactAnswer: string | undefined) {
+  if (compactAnswer) {
+    const marked = block.options.find(option => option.marker === compactAnswer.toUpperCase());
+    if (marked) return marked;
+  }
+  if (!keyBlock) return undefined;
+  const explicit = keyBlock.body.match(/(?:answer|ответ|key)\s*[:.-]\s*([A-HА-З]|\d{1,2})\b/i)?.[1];
+  if (explicit) {
+    const marked = block.options.find(option => option.marker === explicit.toUpperCase());
+    if (marked) return marked;
+  }
+  const bold = comparable(keyBlock.boldText);
+  if (!bold) return undefined;
+  const matches = block.options.filter(option => bold.includes(comparable(`${option.marker}) ${option.text}`)) || bold.includes(comparable(option.text)));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function genericTitle(filename: string) {
+  return clean(filename.replace(/\.pdf$/i, "").replace(/\s*[-–—]?\s*(practice|revision|keys?)\s*$/i, "")) || "Задание из PDF";
+}
+
+function parseGenericPair(practice: PdfDocument, keys: PdfDocument, filename: string): PdfImportResult {
+  const sourceBlocks = genericQuestionBlocks(practice);
+  const keyBlocks = new Map(genericQuestionBlocks(keys).map(block => [block.number, block]));
+  const compactAnswers = genericAnswerMap(keys);
+  const questions: ImportedQuestion[] = [];
+  let skipped = 0;
+  for (const block of sourceBlocks) {
+    const correct = genericCorrectOption(block, keyBlocks.get(block.number), compactAnswers.get(String(Number(block.number))));
+    if (!correct) { skipped++; continue; }
+    questions.push({ type: "test", prompt: block.prompt, correctAnswer: correct.text, options: block.options.map(option => option.text), acceptedAnswers: [], points: 1 });
+  }
+  if (!questions.length) throw new Error("Не удалось надёжно сопоставить вопросы и ответы. Проверьте, что в первом PDF есть нумерованные вопросы с вариантами, а во втором — ключи или выделенные ответы.");
+  const warnings = skipped ? [`${skipped} вопросов пропущено: для них не найден однозначный ключ.`] : [];
+  return { title: genericTitle(filename), format: "УНИВЕРСАЛЬНЫЙ PDF", questions, summary: `${questions.length} вопросов распознано`, warnings };
+}
+
+function sanitizeResult(result: PdfImportResult): PdfImportResult {
+  let removedDuplicates = 0;
+  const questions = result.questions.map(question => {
+    if (question.type !== "test") return question;
+    const seen = new Set<string>();
+    const options = question.options.filter(option => {
+      const key = comparable(option);
+      if (!key || seen.has(key)) { removedDuplicates++; return false; }
+      seen.add(key); return true;
+    });
+    const correctAnswer = options.find(option => comparable(option) === comparable(question.correctAnswer)) ?? question.correctAnswer;
+    return { ...question, options, correctAnswer };
+  }).filter(question => question.type === "text" || (question.options.length >= 2 && question.options.some(option => comparable(option) === comparable(question.correctAnswer))));
+  const warnings = [...(result.warnings ?? [])];
+  if (removedDuplicates) warnings.push(`${removedDuplicates} повторяющихся вариантов удалено автоматически.`);
+  if (!questions.length) throw new Error("После проверки распознанных данных не осталось корректных вопросов.");
+  return { ...result, questions, warnings };
+}
+
 export async function importPdfPair(practiceFile: File, keysFile: File): Promise<PdfImportResult> {
   if (!practiceFile.name.toLowerCase().endsWith(".pdf") || !keysFile.name.toLowerCase().endsWith(".pdf")) throw new Error("Выберите два файла в формате PDF.");
   if (practiceFile.size > 15 * 1024 * 1024 || keysFile.size > 15 * 1024 * 1024) throw new Error("Размер каждого PDF не должен превышать 15 МБ.");
   const [practice, keys] = await Promise.all([readPdf(practiceFile), readPdf(keysFile)]);
+  if (comparable(practice.text).length < 40 || comparable(keys.text).length < 10) throw new Error("В PDF не найден текстовый слой. Для отсканированных страниц сначала выполните OCR (распознавание текста), затем загрузите файлы снова.");
   const text = `${practice.text}\n${keys.text}`.toUpperCase();
-  if (text.includes("ARTICLES WITH NAMES")) return parseArticles(practice, keys);
-  if (text.includes("A1-A4 REVISION") || text.includes("А1-А4 REVISION")) return parseA1A4(keys);
-  if (text.includes("QUESTIONS - PRACTICE") || text.includes("QUESTIONS - KEYS")) return parseQuestions(practice, keys);
-  throw new Error("Этот шаблон пока не распознан. Поддерживаются ARTICLES, A1-A4 REVISION и QUESTIONS.");
+  try {
+    if (text.includes("ARTICLES WITH NAMES")) return sanitizeResult(parseArticles(practice, keys));
+    if (text.includes("A1-A4 REVISION") || text.includes("А1-А4 REVISION")) return sanitizeResult(parseA1A4(keys));
+    if (text.includes("QUESTIONS - PRACTICE") || text.includes("QUESTIONS - KEYS")) return sanitizeResult(parseQuestions(practice, keys));
+  } catch {
+    const generic = parseGenericPair(practice, keys, practiceFile.name);
+    generic.warnings = ["Специализированный разбор шаблона не завершился, поэтому применён универсальный режим.", ...(generic.warnings ?? [])];
+    return sanitizeResult(generic);
+  }
+  return sanitizeResult(parseGenericPair(practice, keys, practiceFile.name));
 }

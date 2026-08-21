@@ -16,3 +16,9 @@ export function getD1() {
   if (!env.DB) throw new Error("Cloudflare D1 binding `DB` is unavailable.");
   return env.DB;
 }
+
+export function getMaterialsStore() {
+  const store = (env as typeof env & { MATERIALS?: KVNamespace }).MATERIALS;
+  if (!store) throw new Error("Cloudflare KV binding `MATERIALS` is unavailable.");
+  return store;
+}

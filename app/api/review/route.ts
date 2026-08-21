@@ -14,8 +14,8 @@ export async function GET(request: Request) {
     JOIN submissions s ON s.id = ans.submission_id
     JOIN questions q ON q.id = ans.question_id
     JOIN assignments a ON a.id = s.assignment_id
-    WHERE a.teacher_id = ? AND ans.status = 'review'
+    WHERE ans.status = 'review'
     ORDER BY s.submitted_at DESC
-  `).bind(teacher.id).all<ReviewRow>();
+  `).all<ReviewRow>();
   return json({ items: result.results.map(row => ({ id: row.id, submissionId: row.submission_id, studentName: row.student_name, assignmentTitle: row.assignment_title, question: row.question, answerText: row.answer_text, correctAnswer: row.correct_answer, confidence: row.confidence, points: row.points, submittedAt: row.submitted_at })) });
 }

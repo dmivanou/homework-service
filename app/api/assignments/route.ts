@@ -3,32 +3,34 @@ import { cleanText, error, json, readJson, sameOrigin } from "@/lib/api";
 import { getTeacher } from "@/lib/auth";
 import { normalizeAnswer } from "@/lib/grading";
 import { publicToken } from "@/lib/ids";
+import { uniqueOptions } from "@/lib/questions";
 
 type QuestionInput = { type?: "test" | "text"; prompt?: string; correctAnswer?: string; options?: string[]; acceptedAnswers?: string[]; points?: number };
-type Body = { title?: string; subject?: string; groupName?: string; dueAt?: string | number | null; questions?: QuestionInput[] };
-type AssignmentRow = { id: string; public_token: string; title: string; subject: string; group_name: string; due_at: number | null; status: string; created_at: number; submitted: number; question_count: number };
+type Body = { title?: string; subject?: string; groupName?: string; instructionsText?: string; dueAt?: string | number | null; questions?: QuestionInput[] };
+type AssignmentRow = { id: string; public_token: string; title: string; subject: string; group_name: string; due_at: number | null; status: string; created_at: number; submitted: number; question_count: number; owner_name: string; owner_email: string };
 
 function mapAssignment(row: AssignmentRow) {
-  return { id: row.id, publicToken: row.public_token, title: row.title, subject: row.subject, groupName: row.group_name, dueAt: row.due_at, status: row.status, createdAt: row.created_at, submitted: Number(row.submitted), questionCount: Number(row.question_count) };
+  return { id: row.id, publicToken: row.public_token, title: row.title, subject: row.subject, groupName: row.group_name, dueAt: row.due_at, status: row.status, createdAt: row.created_at, submitted: Number(row.submitted), questionCount: Number(row.question_count), ownerName: row.owner_name, ownerEmail: row.owner_email };
 }
 
 export async function GET(request: Request) {
   const teacher = await getTeacher(request);
   if (!teacher) return error("Требуется вход", 401);
   const d1 = getD1();
-  await d1.prepare("UPDATE assignments SET status = 'closed' WHERE teacher_id = ? AND status = 'active' AND due_at IS NOT NULL AND due_at <= ?")
-    .bind(teacher.id, Date.now()).run();
+  await d1.prepare("UPDATE assignments SET status = 'closed' WHERE status = 'active' AND due_at IS NOT NULL AND due_at <= ?")
+    .bind(Date.now()).run();
   const result = await d1.prepare(`
     SELECT a.id, a.public_token, a.title, a.subject, a.group_name, a.due_at, a.status, a.created_at,
+      t.name AS owner_name, t.email AS owner_email,
       COUNT(DISTINCT s.id) AS submitted,
       COUNT(DISTINCT q.id) AS question_count
     FROM assignments a
+    JOIN teachers t ON t.id = a.teacher_id
     LEFT JOIN questions q ON q.assignment_id = a.id
     LEFT JOIN submissions s ON s.assignment_id = a.id
-    WHERE a.teacher_id = ?
     GROUP BY a.id
     ORDER BY a.created_at DESC
-  `).bind(teacher.id).all<AssignmentRow>();
+  `).all<AssignmentRow>();
   return json({ assignments: result.results.map(mapAssignment) });
 }
 
@@ -40,17 +42,28 @@ export async function POST(request: Request) {
   const title = cleanText(body?.title, 140);
   const subject = cleanText(body?.subject, 80);
   const groupName = cleanText(body?.groupName, 80);
+  const instructionsText = cleanText(body?.instructionsText, 10000);
   const questionInputs = Array.isArray(body?.questions) ? body.questions.slice(0, 200) : [];
   if (!title || !subject || !groupName) return error("Заполните название, предмет и класс");
   if (!questionInputs.length) return error("Добавьте хотя бы один вопрос");
 
-  const cleaned = questionInputs.map((question, index) => ({
+  let duplicateOptions = false;
+  let invalidPoints = false;
+  const cleaned = questionInputs.map((question, index) => {
+    const rawOptions = Array.isArray(question.options) ? question.options.map(x => cleanText(x, 300)).filter(Boolean).slice(0, 8) : [];
+    const options = uniqueOptions(rawOptions);
+    if (options.length !== rawOptions.length) duplicateOptions = true;
+    const requestedPoints = question.points === undefined ? 1 : Number(question.points);
+    if (requestedPoints !== 1 && requestedPoints !== 2) invalidPoints = true;
+    return {
     id: crypto.randomUUID(), sortOrder: index, type: question.type === "text" ? "text" as const : "test" as const,
     prompt: cleanText(question.prompt, 1000), correctAnswer: cleanText(question.correctAnswer, 500),
-    options: Array.isArray(question.options) ? question.options.map(x => cleanText(x, 300)).filter(Boolean).slice(0, 8) : [],
+    options,
     acceptedAnswers: Array.isArray(question.acceptedAnswers) ? question.acceptedAnswers.map(x => cleanText(x, 500)).filter(Boolean).slice(0, 20) : [],
-    points: Math.min(100, Math.max(1, Number(question.points) || 1)),
-  }));
+    points: requestedPoints === 2 ? 2 : 1,
+  }; });
+  if (duplicateOptions) return error("Варианты ответа не должны повторяться");
+  if (invalidPoints) return error("За вопрос можно назначить только 1 или 2 балла");
   if (cleaned.some(question => !question.prompt || !question.correctAnswer || (question.type === "test" && question.options.length < 2))) return error("Проверьте вопросы и правильные ответы");
   if (cleaned.some(question => question.type === "test" && !question.options.some(option => normalizeAnswer(option) === normalizeAnswer(question.correctAnswer)))) return error("Правильный ответ теста должен совпадать с одним из вариантов");
 
@@ -59,8 +72,8 @@ export async function POST(request: Request) {
   const id = crypto.randomUUID(); const token = publicToken(); const createdAt = Date.now(); const d1 = getD1();
   if (dueAt !== null && dueAt <= createdAt) return error("Срок выполнения должен быть в будущем");
   await d1.batch([
-    d1.prepare("INSERT INTO assignments (id, teacher_id, public_token, title, subject, group_name, due_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)").bind(id, teacher.id, token, title, subject, groupName, dueAt, createdAt),
+    d1.prepare("INSERT INTO assignments (id, teacher_id, public_token, title, subject, group_name, instructions_text, due_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)").bind(id, teacher.id, token, title, subject, groupName, instructionsText, dueAt, createdAt),
     ...cleaned.map(question => d1.prepare("INSERT INTO questions (id, assignment_id, sort_order, type, prompt, correct_answer, options_json, accepted_answers_json, points) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(question.id, id, question.sortOrder, question.type, question.prompt, question.correctAnswer, JSON.stringify(question.options), JSON.stringify(question.acceptedAnswers), question.points)),
   ]);
-  return json({ assignment: { id, publicToken: token, title, subject, groupName, dueAt, status: "active", createdAt, submitted: 0, questionCount: cleaned.length } }, 201);
+  return json({ assignment: { id, publicToken: token, title, subject, groupName, dueAt, status: "active", createdAt, submitted: 0, questionCount: cleaned.length, ownerName: teacher.name, ownerEmail: teacher.email } }, 201);
 }

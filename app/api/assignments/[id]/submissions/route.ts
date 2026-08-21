@@ -33,8 +33,8 @@ export async function GET(request: Request, context: Context) {
   if (!teacher) return error("Требуется вход", 401);
   const { id } = await context.params;
   const d1 = getD1();
-  const assignment = await d1.prepare("SELECT id, title FROM assignments WHERE id = ? AND teacher_id = ? LIMIT 1")
-    .bind(id, teacher.id).first<AssignmentRow>();
+  const assignment = await d1.prepare("SELECT id, title FROM assignments WHERE id = ? LIMIT 1")
+    .bind(id).first<AssignmentRow>();
   if (!assignment) return error("Задание не найдено", 404);
 
   const submissions = await d1.prepare(`

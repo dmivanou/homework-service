@@ -11,5 +11,11 @@
       "database_id": "ab319dc3-fa74-4af3-bef1-5eea43f2d1a9",
       "migrations_dir": "drizzle"
     }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "MATERIALS",
+      "id": "46d073e8caf0429db9c7183697ce6227"
+    }
   ]
 }

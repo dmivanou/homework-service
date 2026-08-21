@@ -6,6 +6,7 @@ interface Env {
   ASSETS: Fetcher;
   AUTH_PEPPER: string;
   DB: D1Database;
+  MATERIALS: KVNamespace;
   IMAGES: {
     input(stream: ReadableStream): {
       transform(options: Record<string, unknown>): {

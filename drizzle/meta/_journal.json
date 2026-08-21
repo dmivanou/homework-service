@@ -29,6 +29,13 @@
       "when": 1787286294920,
       "tag": "0003_third_the_hood",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1787289937716,
+      "tag": "0004_sleepy_the_fury",
+      "breakpoints": true
     }
   ]
 }

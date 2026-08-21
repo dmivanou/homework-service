@@ -59,12 +59,28 @@ export const assignments = sqliteTable("assignments", {
   title: text("title").notNull(),
   subject: text("subject").notNull(),
   groupName: text("group_name").notNull(),
+  instructionsText: text("instructions_text").notNull().default(""),
   dueAt: integer("due_at"),
   status: text("status", { enum: ["draft", "active", "closed"] }).notNull().default("active"),
   createdAt: integer("created_at").notNull(),
 }, (table) => [
   uniqueIndex("idx_assignments_public_token").on(table.publicToken),
   index("idx_assignments_teacher_created").on(table.teacherId, table.createdAt),
+  index("idx_assignments_created_at").on(table.createdAt),
+]);
+
+export const assignmentMaterials = sqliteTable("assignment_materials", {
+  id: text("id").primaryKey(),
+  assignmentId: text("assignment_id").notNull().references(() => assignments.id, { onDelete: "cascade" }),
+  sortOrder: integer("sort_order").notNull(),
+  objectKey: text("object_key").notNull(),
+  filename: text("filename").notNull(),
+  contentType: text("content_type").notNull(),
+  size: integer("size").notNull(),
+  createdAt: integer("created_at").notNull(),
+}, (table) => [
+  uniqueIndex("idx_assignment_materials_object_key").on(table.objectKey),
+  index("idx_assignment_materials_assignment_order").on(table.assignmentId, table.sortOrder),
 ]);
 
 export const questions = sqliteTable("questions", {

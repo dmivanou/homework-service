@@ -1,11 +1,12 @@
 import { getD1 } from "@/db";
 import { cleanText, error, json, readJson, sameOrigin } from "@/lib/api";
-import { gradeAnswer } from "@/lib/grading";
+import { gradeAnswer, normalizeAnswer } from "@/lib/grading";
+import { uniqueOptions } from "@/lib/questions";
 
 type Context = { params: Promise<{ token: string }> };
 type Body = { studentName?: string; studentCode?: string; answers?: Array<{ questionId?: string; text?: string }> };
 type AssignmentRow = { id: string; status: string; due_at: number | null };
-type QuestionRow = { id: string; type: "test" | "text"; correct_answer: string; accepted_answers_json: string; points: number };
+type QuestionRow = { id: string; type: "test" | "text"; correct_answer: string; options_json: string; accepted_answers_json: string; points: number };
 
 export async function POST(request: Request, context: Context) {
   if (!sameOrigin(request)) return error("Недопустимый источник запроса", 403);
@@ -20,11 +21,15 @@ export async function POST(request: Request, context: Context) {
     await d1.prepare("UPDATE assignments SET status = 'closed' WHERE id = ? AND status = 'active'").bind(assignment.id).run();
     return error("Срок выполнения задания истёк", 410);
   }
-  const questions = await d1.prepare("SELECT id, type, correct_answer, accepted_answers_json, points FROM questions WHERE assignment_id = ? ORDER BY sort_order").bind(assignment.id).all<QuestionRow>();
+  const questions = await d1.prepare("SELECT id, type, correct_answer, options_json, accepted_answers_json, points FROM questions WHERE assignment_id = ? ORDER BY sort_order").bind(assignment.id).all<QuestionRow>();
   if (!questions.results.length) return error("В задании нет вопросов", 409);
 
+  const questionIds = new Set(questions.results.map(question => question.id));
+  const submittedIds = submittedAnswers.map(answer => typeof answer.questionId === "string" ? answer.questionId : "");
+  if (submittedAnswers.length !== questions.results.length || new Set(submittedIds).size !== submittedIds.length || submittedIds.some(id => !questionIds.has(id))) return error("Неверный набор ответов");
   const answerMap = new Map(submittedAnswers.map(answer => [answer.questionId, cleanText(answer.text, 2000)]));
   if (questions.results.some(question => !answerMap.get(question.id))) return error("Ответьте на все вопросы");
+  if (questions.results.some(question => question.type === "test" && !uniqueOptions(JSON.parse(question.options_json)).some(option => normalizeAnswer(option) === normalizeAnswer(answerMap.get(question.id) ?? "")))) return error("Выбран неизвестный вариант ответа");
   const graded = questions.results.map(question => {
     const text = answerMap.get(question.id) ?? "";
     const result = gradeAnswer({ type: question.type, answer: text, correctAnswer: question.correct_answer, acceptedAnswers: JSON.parse(question.accepted_answers_json), points: question.points });

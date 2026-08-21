@@ -46,9 +46,28 @@ test("includes the durable D1 schema", async () => {
   const migrationDir = new URL("../drizzle/", import.meta.url);
   const migrationNames = (await readdir(migrationDir)).filter((name) => name.endsWith(".sql")).sort();
   const migration = (await Promise.all(migrationNames.map((name) => readFile(new URL(name, migrationDir), "utf8")))).join("\n");
-  for (const table of ["teachers", "teacher_invites", "password_reset_tokens", "sessions", "auth_attempts", "assignments", "questions", "submissions", "answers"]) {
+  for (const table of ["teachers", "teacher_invites", "password_reset_tokens", "sessions", "auth_attempts", "assignments", "assignment_materials", "questions", "submissions", "answers"]) {
     assert.ok(migration.includes("CREATE TABLE `" + table + "`"));
   }
   assert.match(migration, /idx_assignments_public_token/);
+  assert.match(migration, /instructions_text/);
+  assert.match(migration, /idx_assignment_materials_assignment_order/);
   assert.match(migration, /PRAGMA optimize/);
+});
+
+test("includes shared workspace, universal PDF and student selection safeguards", async () => {
+  const [assignmentRoute, detailRoute, studentUi, pdfImport, config] = await Promise.all([
+    readFile(new URL("../app/api/assignments/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/assignments/[id]/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/components/StudentAssignment.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../lib/pdf-import.ts", import.meta.url), "utf8"),
+    readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8"),
+  ]);
+  assert.doesNotMatch(assignmentRoute, /WHERE a\.teacher_id = \?/);
+  assert.doesNotMatch(detailRoute, /WHERE id = \? AND teacher_id = \?/);
+  assert.match(studentUi, /selectedOptions\[question\.id\] === optionIndex/);
+  assert.match(studentUi, /Памятка перед тестом/);
+  assert.match(pdfImport, /parseGenericPair/);
+  assert.match(pdfImport, /повторяющихся вариантов удалено автоматически/);
+  assert.match(config, /"binding": "MATERIALS"/);
 });
