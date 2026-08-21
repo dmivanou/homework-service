@@ -6,11 +6,11 @@ import { publicToken } from "@/lib/ids";
 import { uniqueOptions } from "@/lib/questions";
 
 type QuestionInput = { type?: "test" | "text"; prompt?: string; correctAnswer?: string; options?: string[]; acceptedAnswers?: string[]; points?: number };
-type Body = { title?: string; subject?: string; groupName?: string; instructionsText?: string; dueAt?: string | number | null; questions?: QuestionInput[] };
-type AssignmentRow = { id: string; public_token: string; title: string; subject: string; group_name: string; due_at: number | null; status: string; created_at: number; submitted: number; question_count: number; owner_name: string; owner_email: string };
+type Body = { title?: string; subject?: string; groupName?: string; instructionsText?: string; dueAt?: string | number | null; maxAttempts?: number | null; questions?: QuestionInput[] };
+type AssignmentRow = { id: string; public_token: string; title: string; subject: string; group_name: string; due_at: number | null; max_attempts: number | null; status: string; created_at: number; submitted: number; question_count: number; owner_name: string; owner_email: string };
 
 function mapAssignment(row: AssignmentRow) {
-  return { id: row.id, publicToken: row.public_token, title: row.title, subject: row.subject, groupName: row.group_name, dueAt: row.due_at, status: row.status, createdAt: row.created_at, submitted: Number(row.submitted), questionCount: Number(row.question_count), ownerName: row.owner_name, ownerEmail: row.owner_email };
+  return { id: row.id, publicToken: row.public_token, title: row.title, subject: row.subject, groupName: row.group_name, dueAt: row.due_at, maxAttempts: row.max_attempts, status: row.status, createdAt: row.created_at, submitted: Number(row.submitted), questionCount: Number(row.question_count), ownerName: row.owner_name, ownerEmail: row.owner_email };
 }
 
 export async function GET(request: Request) {
@@ -20,7 +20,7 @@ export async function GET(request: Request) {
   await d1.prepare("UPDATE assignments SET status = 'closed' WHERE status = 'active' AND due_at IS NOT NULL AND due_at <= ?")
     .bind(Date.now()).run();
   const result = await d1.prepare(`
-    SELECT a.id, a.public_token, a.title, a.subject, a.group_name, a.due_at, a.status, a.created_at,
+    SELECT a.id, a.public_token, a.title, a.subject, a.group_name, a.due_at, a.max_attempts, a.status, a.created_at,
       t.name AS owner_name, t.email AS owner_email,
       COUNT(DISTINCT s.id) AS submitted,
       COUNT(DISTINCT q.id) AS question_count
@@ -69,6 +69,8 @@ export async function POST(request: Request) {
 
   let dueAt: number | null = null;
   if (body?.dueAt) { const parsed = typeof body.dueAt === "number" ? body.dueAt : Date.parse(body.dueAt); if (Number.isFinite(parsed)) dueAt = parsed; }
+  const maxAttempts = body?.maxAttempts === null || body?.maxAttempts === undefined ? null : Number(body.maxAttempts);
+  if (maxAttempts !== null && (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10)) return error("Количество попыток должно быть от 1 до 10 или без ограничений");
   const id = crypto.randomUUID(); const token = publicToken(); const createdAt = Date.now(); const d1 = getD1();
   if (dueAt !== null && dueAt <= createdAt) return error("Срок выполнения должен быть в будущем");
   const questionRows = cleaned.map(question => ({
@@ -97,8 +99,8 @@ export async function POST(request: Request) {
     FROM json_each(?)
   `);
   await d1.batch([
-    d1.prepare("INSERT INTO assignments (id, teacher_id, public_token, title, subject, group_name, instructions_text, due_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)").bind(id, teacher.id, token, title, subject, groupName, instructionsText, dueAt, createdAt),
+    d1.prepare("INSERT INTO assignments (id, teacher_id, public_token, title, subject, group_name, instructions_text, due_at, max_attempts, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)").bind(id, teacher.id, token, title, subject, groupName, instructionsText, dueAt, maxAttempts, createdAt),
     ...questionChunks.map(rows => insertQuestions.bind(id, JSON.stringify(rows))),
   ]);
-  return json({ assignment: { id, publicToken: token, title, subject, groupName, dueAt, status: "active", createdAt, submitted: 0, questionCount: cleaned.length, ownerName: teacher.name, ownerEmail: teacher.email } }, 201);
+  return json({ assignment: { id, publicToken: token, title, subject, groupName, dueAt, maxAttempts, status: "active", createdAt, submitted: 0, questionCount: cleaned.length, ownerName: teacher.name, ownerEmail: teacher.email } }, 201);
 }

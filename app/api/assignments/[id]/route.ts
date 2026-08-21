@@ -3,8 +3,8 @@ import { error, json, readJson, sameOrigin } from "@/lib/api";
 import { getTeacher } from "@/lib/auth";
 
 type Context = { params: Promise<{ id: string }> };
-type StatusBody = { status?: "active" | "closed" };
-type AssignmentRow = { id: string; status: string; due_at: number | null };
+type StatusBody = { status?: "active" | "closed"; maxAttempts?: number | null };
+type AssignmentRow = { id: string; status: string; due_at: number | null; max_attempts: number | null };
 type AssignmentDetailRow = {
   id: string;
   public_token: string;
@@ -13,6 +13,7 @@ type AssignmentDetailRow = {
   group_name: string;
   instructions_text: string;
   due_at: number | null;
+  max_attempts: number | null;
   status: string;
   created_at: number;
   owner_name: string;
@@ -43,7 +44,7 @@ async function accessibleAssignment(request: Request, id: string) {
   const teacher = await getTeacher(request);
   if (!teacher) return { teacher: null, assignment: null };
   const assignment = await getD1()
-    .prepare("SELECT id, status, due_at FROM assignments WHERE id = ? LIMIT 1")
+    .prepare("SELECT id, status, due_at, max_attempts FROM assignments WHERE id = ? LIMIT 1")
     .bind(id)
     .first<AssignmentRow>();
   return { teacher, assignment };
@@ -57,7 +58,7 @@ export async function GET(request: Request, context: Context) {
   const d1 = getD1();
   const assignment = await d1.prepare(`
     SELECT a.id, a.public_token, a.title, a.subject, a.group_name, a.instructions_text,
-      a.due_at, a.status, a.created_at, t.name AS owner_name, t.email AS owner_email
+      a.due_at, a.max_attempts, a.status, a.created_at, t.name AS owner_name, t.email AS owner_email
     FROM assignments a
     JOIN teachers t ON t.id = a.teacher_id
     WHERE a.id = ?
@@ -87,6 +88,7 @@ export async function GET(request: Request, context: Context) {
       groupName: assignment.group_name,
       instructionsText: assignment.instructions_text,
       dueAt: assignment.due_at,
+      maxAttempts: assignment.max_attempts,
       status: assignment.status,
       createdAt: assignment.created_at,
       ownerName: assignment.owner_name,
@@ -121,19 +123,19 @@ export async function PATCH(request: Request, context: Context) {
   if (!assignment) return error("Задание не найдено", 404);
 
   const body = await readJson<StatusBody>(request);
-  if (body?.status !== "active" && body?.status !== "closed") {
-    return error("Допустимый статус: active или closed");
-  }
-  if (body.status === "active" && assignment.due_at !== null && assignment.due_at <= Date.now()) {
+  const hasStatus = body?.status === "active" || body?.status === "closed";
+  const hasAttempts = body && Object.prototype.hasOwnProperty.call(body, "maxAttempts");
+  if (!hasStatus && !hasAttempts) return error("Укажите статус или количество попыток");
+  if (body?.status !== undefined && !hasStatus) return error("Допустимый статус: active или closed");
+  const maxAttempts = body?.maxAttempts === null ? null : Number(body?.maxAttempts);
+  if (hasAttempts && maxAttempts !== null && (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10)) return error("Количество попыток должно быть от 1 до 10 или без ограничений");
+  if (body?.status === "active" && assignment.due_at !== null && assignment.due_at <= Date.now()) {
     return error("Нельзя открыть задание с истёкшим сроком");
   }
-
-  await getD1()
-    .prepare("UPDATE assignments SET status = ? WHERE id = ?")
-    .bind(body.status, id)
-    .run();
-
-  return json({ assignment: { id, status: body.status } });
+  const nextStatus = hasStatus ? body!.status! : assignment.status;
+  const nextMaxAttempts = hasAttempts ? maxAttempts : assignment.max_attempts;
+  await getD1().prepare("UPDATE assignments SET status = ?, max_attempts = ? WHERE id = ?").bind(nextStatus, nextMaxAttempts, id).run();
+  return json({ assignment: { id, status: nextStatus, maxAttempts: nextMaxAttempts } });
 }
 
 export async function DELETE(request: Request, context: Context) {

@@ -61,6 +61,7 @@ export const assignments = sqliteTable("assignments", {
   groupName: text("group_name").notNull(),
   instructionsText: text("instructions_text").notNull().default(""),
   dueAt: integer("due_at"),
+  maxAttempts: integer("max_attempts"),
   status: text("status", { enum: ["draft", "active", "closed"] }).notNull().default("active"),
   createdAt: integer("created_at").notNull(),
 }, (table) => [
@@ -100,6 +101,9 @@ export const submissions = sqliteTable("submissions", {
   assignmentId: text("assignment_id").notNull().references(() => assignments.id, { onDelete: "cascade" }),
   studentName: text("student_name").notNull(),
   studentCode: text("student_code"),
+  studentKey: text("student_key"),
+  attemptNumber: integer("attempt_number").notNull().default(1),
+  idempotencyKey: text("idempotency_key"),
   score: integer("score").notNull().default(0),
   maxScore: integer("max_score").notNull().default(0),
   status: text("status", { enum: ["graded", "review"] }).notNull(),
@@ -107,6 +111,9 @@ export const submissions = sqliteTable("submissions", {
 }, (table) => [
   index("idx_submissions_assignment_submitted").on(table.assignmentId, table.submittedAt),
   index("idx_submissions_student_code").on(table.studentCode),
+  index("idx_submissions_student_key_submitted").on(table.studentKey, table.submittedAt),
+  uniqueIndex("idx_submissions_assignment_student_attempt").on(table.assignmentId, table.studentKey, table.attemptNumber),
+  uniqueIndex("idx_submissions_assignment_idempotency").on(table.assignmentId, table.idempotencyKey),
 ]);
 
 export const answers = sqliteTable("answers", {

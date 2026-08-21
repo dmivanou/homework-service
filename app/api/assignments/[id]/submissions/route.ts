@@ -12,6 +12,7 @@ type SubmissionRow = {
   max_score: number;
   status: "graded" | "review";
   submitted_at: number;
+  attempt_number: number;
 };
 type AnswerRow = {
   id: string;
@@ -38,7 +39,7 @@ export async function GET(request: Request, context: Context) {
   if (!assignment) return error("Задание не найдено", 404);
 
   const submissions = await d1.prepare(`
-    SELECT id, student_name, student_code, score, max_score, status, submitted_at
+    SELECT id, student_name, student_code, score, max_score, status, submitted_at, attempt_number
     FROM submissions
     WHERE assignment_id = ?
     ORDER BY submitted_at DESC
@@ -74,6 +75,7 @@ export async function GET(request: Request, context: Context) {
       maxScore: Number(submission.max_score),
       status: submission.status,
       submittedAt: submission.submitted_at,
+      attemptNumber: Number(submission.attempt_number),
       answers: (answersBySubmission.get(submission.id) ?? []).map(answer => ({
         id: answer.id,
         questionId: answer.question_id,

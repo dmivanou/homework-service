@@ -4,15 +4,18 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { importPdfPair, type ImportedQuestion } from "@/lib/pdf-import";
 import { MAX_MATERIAL_FILES, MAX_MATERIAL_SIZE, type MaterialInfo } from "@/lib/materials";
 import { pointsLabel } from "@/lib/questions";
+import { attemptsLabel, scorePercent } from "@/lib/students";
 
 type View = "overview" | "assignments" | "students";
 type User = { id: string; email: string; name: string; role: "admin" | "teacher" };
-type Assignment = { id: string; publicToken: string; title: string; subject: string; groupName: string; dueAt: number | null; status: string; createdAt: number; submitted: number; questionCount: number; ownerName: string; ownerEmail: string };
+type Assignment = { id: string; publicToken: string; title: string; subject: string; groupName: string; dueAt: number | null; maxAttempts: number | null; status: string; createdAt: number; submitted: number; questionCount: number; ownerName: string; ownerEmail: string };
 type AssignmentQuestion = { id: string; sortOrder: number; type: "test" | "text"; prompt: string; correctAnswer: string; options: string[]; acceptedAnswers: string[]; points: number };
 type AssignmentDetail = Omit<Assignment, "submitted" | "questionCount"> & { instructionsText: string; materials: MaterialInfo[]; questions: AssignmentQuestion[] };
 type SubmissionAnswer = { id: string; questionId: string; sortOrder: number; prompt: string; correctAnswer: string; answerText: string; score: number; points: number; confidence: number; status: "correct" | "incorrect" | "review"; feedback: string };
-type AssignmentSubmission = { id: string; studentName: string; studentCode: string | null; score: number; maxScore: number; status: "graded" | "review"; submittedAt: number; answers: SubmissionAnswer[] };
-type Student = { name: string; code: string | null; submissions: number; score: number; maxScore: number; lastSubmittedAt: number };
+type AssignmentSubmission = { id: string; studentName: string; studentCode: string | null; score: number; maxScore: number; status: "graded" | "review"; submittedAt: number; attemptNumber: number; answers: SubmissionAnswer[] };
+type Student = { key: string; name: string; code: string | null; attempts: number; assignmentsCompleted: number; score: number; maxScore: number; lastSubmittedAt: number };
+type StudentHistory = { submissionId: string; assignmentId: string; title: string; subject: string; groupName: string; ownerName: string; score: number; maxScore: number; percent: number; status: "graded" | "review"; submittedAt: number; attemptNumber: number; maxAttempts: number | null };
+type StudentDetail = { student: Student & { averagePercent: number }; trend: Array<{ submissionId: string; assignmentId: string; title: string; submittedAt: number; percent: number }>; history: StudentHistory[] };
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...init, headers: { "Content-Type": "application/json", ...init?.headers } });
@@ -44,6 +47,10 @@ export default function Home() {
   const [detailAssignment, setDetailAssignment] = useState<AssignmentDetail | null>(null);
   const [detailSubmissions, setDetailSubmissions] = useState<AssignmentSubmission[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [studentCandidate, setStudentCandidate] = useState<Student | null>(null);
+  const [studentDetail, setStudentDetail] = useState<StudentDetail | null>(null);
+  const [studentDetailLoading, setStudentDetailLoading] = useState(false);
+  const [studentDetailError, setStudentDetailError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [inviteUrl, setInviteUrl] = useState("");
   const [toast, setToast] = useState("");
@@ -66,7 +73,7 @@ export default function Home() {
     };
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
-      navigator.serviceWorker.register("/sw.js?v=11", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => undefined);
+      navigator.serviceWorker.register("/sw.js?v=12", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => undefined);
     }
     api<{ user: User }>("/api/auth/me").then(data => { setUser(data.user); return loadData(); }).catch(() => undefined).finally(() => setAuthLoading(false));
     const onInstall = (event: Event) => { event.preventDefault(); setInstallEvent(event); };
@@ -76,12 +83,12 @@ export default function Home() {
 
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(""), 2800); return () => window.clearTimeout(timer); }, [toast]);
   useEffect(() => {
-    const modalOpen = createOpen || Boolean(inviteUrl) || Boolean(detailAssignment) || settingsOpen || Boolean(closeCandidate) || Boolean(deleteCandidate);
+    const modalOpen = createOpen || Boolean(inviteUrl) || Boolean(detailAssignment) || Boolean(studentCandidate) || settingsOpen || Boolean(closeCandidate) || Boolean(deleteCandidate);
     if (!modalOpen) return;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => { document.body.style.overflow = previousOverflow; };
-  }, [closeCandidate, createOpen, deleteCandidate, detailAssignment, inviteUrl, settingsOpen]);
+  }, [closeCandidate, createOpen, deleteCandidate, detailAssignment, inviteUrl, settingsOpen, studentCandidate]);
 
   if (authLoading) return <LoadingScreen />;
   if (!user) return <AuthScreen onAuthenticated={(next) => { setUser(next); loadData().catch(error => setToast(error.message)); }} />;
@@ -105,6 +112,31 @@ export default function Home() {
       setToast(error instanceof Error ? error.message : "Не удалось открыть задание");
     } finally {
       setDetailLoading(false);
+    }
+  };
+  const openStudentProfile = async (student: Student) => {
+    setStudentCandidate(student);
+    setStudentDetail(null);
+    setStudentDetailError("");
+    setStudentDetailLoading(true);
+    try {
+      const data = await api<StudentDetail>(`/api/students/detail?key=${encodeURIComponent(student.key)}`);
+      setStudentDetail(data);
+    } catch (error) {
+      setStudentDetailError(error instanceof Error ? error.message : "Не удалось открыть карточку ученика");
+    } finally {
+      setStudentDetailLoading(false);
+    }
+  };
+  const updateAssignmentAttempts = async (assignment: AssignmentDetail, maxAttempts: number | null) => {
+    try {
+      await api(`/api/assignments/${assignment.id}`, { method: "PATCH", body: JSON.stringify({ maxAttempts }) });
+      setAssignments(items => items.map(item => item.id === assignment.id ? { ...item, maxAttempts } : item));
+      setDetailAssignment(current => current?.id === assignment.id ? { ...current, maxAttempts } : current);
+      setToast(`Лимит попыток: ${attemptsLabel(maxAttempts).toLocaleLowerCase("ru-RU")}`);
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "Не удалось изменить число попыток");
+      throw error;
     }
   };
   const logout = async () => { await api("/api/auth/logout", { method: "POST", body: "{}" }); setUser(null); };
@@ -165,11 +197,12 @@ export default function Home() {
       <header className="topbar"><div><p className="eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</p><h1>{view === "overview" ? `Добрый день, ${user.name.split(" ")[0]}!` : view === "assignments" ? "Задания" : "Результаты"}</h1></div><div className="top-actions"><button className="settings-action" aria-label="Настройки аккаунта" title="Настройки аккаунта" onClick={() => setSettingsOpen(true)}>⚙</button>{user.role === "admin" && <button className="invite-action" aria-label="Добавить преподавателя" onClick={inviteTeacher}>＋ Преподаватель</button>}<button className="primary" aria-label="Новое задание" onClick={() => setCreateOpen(true)}>＋ Новое задание</button></div></header>
       {view === "overview" && <Overview assignments={activeAssignments} students={students} submissions={totalSubmissions} onCreate={() => setCreateOpen(true)} onResults={() => setView("students")} onOpen={openAssignment} onShare={share} onStatus={requestAssignmentStatus} onDelete={setDeleteCandidate} />}
       {view === "assignments" && <Assignments assignments={assignments} onCreate={() => setCreateOpen(true)} onOpen={openAssignment} onShare={share} onStatus={requestAssignmentStatus} onDelete={setDeleteCandidate} />}
-      {view === "students" && <Students students={students} submissions={totalSubmissions} />}
+      {view === "students" && <Students students={students} submissions={totalSubmissions} onOpen={openStudentProfile} />}
     </section>
     {createOpen && <CreateTask onClose={() => setCreateOpen(false)} onCreate={async payload => { const { materialFiles, ...assignmentPayload } = payload; const data = await api<{ assignment: Assignment }>("/api/assignments", { method: "POST", body: JSON.stringify(assignmentPayload) }); try { for (const file of materialFiles) await uploadMaterial(data.assignment.id, file); } catch (error) { await api(`/api/assignments/${data.assignment.id}`, { method: "DELETE", body: "{}" }).catch(() => undefined); throw error; } setAssignments(items => [data.assignment, ...items]); setCreateOpen(false); setView("assignments"); setToast("Задание создано — ссылка готова"); }} />}
     {inviteUrl && <InviteModal url={inviteUrl} onClose={() => setInviteUrl("")} onCopy={async () => { await navigator.clipboard.writeText(inviteUrl); setToast("Ссылка скопирована"); }} />}
-    {detailAssignment && <AssignmentDetailModal assignment={detailAssignment} submissions={detailSubmissions} onClose={() => setDetailAssignment(null)} onShare={() => share(detailAssignment)} />}
+    {detailAssignment && <AssignmentDetailModal assignment={detailAssignment} submissions={detailSubmissions} onClose={() => setDetailAssignment(null)} onShare={() => share(detailAssignment)} onAttemptsChange={maxAttempts => updateAssignmentAttempts(detailAssignment, maxAttempts)} />}
+    {studentCandidate && <StudentDetailModal student={studentCandidate} detail={studentDetail} loading={studentDetailLoading} error={studentDetailError} onClose={() => { setStudentCandidate(null); setStudentDetail(null); setStudentDetailError(""); }} />}
     {detailLoading && <div className="detail-loading" role="status"><span className="brand-mark">п</span><strong>Открываем задание…</strong></div>}
     {settingsOpen && <AccountSettingsModal user={user} onClose={() => setSettingsOpen(false)} onToast={setToast} />}
     {closeCandidate && <CloseAssignmentModal assignment={closeCandidate} busy={statusBusy} onClose={() => !statusBusy && setCloseCandidate(null)} onConfirm={closeAssignment} />}
@@ -222,10 +255,11 @@ function AccountSettingsModal({ user, onClose, onToast }: { user: User; onClose:
 
 function csvCell(value: string | number) { return `"${String(value).replace(/"/g, '""')}"`; }
 function exportSubmissions(assignment: AssignmentDetail, submissions: AssignmentSubmission[]) {
-  const headers = ["Ученик", "Код", "Отправлено", "Балл", "Максимум", "Процент", "№ вопроса", "Вопрос", "Ответ ученика", "Правильный ответ", "Статус", "Баллы за вопрос"];
+  const headers = ["Ученик", "Код", "Попытка", "Отправлено", "Балл", "Максимум", "Процент", "№ вопроса", "Вопрос", "Ответ ученика", "Правильный ответ", "Статус", "Баллы за вопрос"];
   const rows = submissions.flatMap(submission => submission.answers.map((answer, index) => [
     submission.studentName,
     submission.studentCode ?? "",
+    submission.attemptNumber,
     new Date(submission.submittedAt).toLocaleString("ru-RU"),
     submission.score,
     submission.maxScore,
@@ -246,12 +280,14 @@ function exportSubmissions(assignment: AssignmentDetail, submissions: Assignment
   URL.revokeObjectURL(url);
 }
 
-function AssignmentDetailModal({ assignment, submissions, onClose, onShare }: { assignment: AssignmentDetail; submissions: AssignmentSubmission[]; onClose: () => void; onShare: () => void }) {
+function AssignmentDetailModal({ assignment, submissions, onClose, onShare, onAttemptsChange }: { assignment: AssignmentDetail; submissions: AssignmentSubmission[]; onClose: () => void; onShare: () => void; onAttemptsChange: (maxAttempts: number | null) => Promise<void> }) {
   const [tab, setTab] = useState<"questions" | "submissions">("questions");
   const [openSubmission, setOpenSubmission] = useState<string | null>(null);
+  const [attemptBusy, setAttemptBusy] = useState(false);
   return <div className="modal-backdrop"><section className="modal assignment-detail-modal" role="dialog" aria-modal="true" aria-labelledby="assignment-detail-title"><header><div><span className="modal-step">СОДЕРЖИМОЕ ЗАДАНИЯ</span><h2 id="assignment-detail-title">{assignment.title}</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><div className="assignment-detail-content">
     <div className="assignment-owner">Создал(а): <strong>{assignment.ownerName}</strong> <span>{assignment.ownerEmail}</span></div>
     <div className="assignment-detail-summary"><div><small>ПРЕДМЕТ</small><strong>{assignment.subject}</strong></div><div><small>КЛАСС</small><strong>{assignment.groupName}</strong></div><div><small>ВОПРОСОВ</small><strong>{assignment.questions.length}</strong></div><div><small>СРОК</small><strong>{formatDue(assignment.dueAt)}</strong></div></div>
+    <div className="attempt-policy-editor"><span><strong>Попытки и пересдачи</strong><small>При лимите ученику обязательно потребуется постоянный код.</small></span><select aria-label="Количество попыток" value={assignment.maxAttempts ?? ""} disabled={attemptBusy} onChange={async event => { const value = event.target.value ? Number(event.target.value) : null; setAttemptBusy(true); try { await onAttemptsChange(value); } catch { /* Сообщение показывает родительский экран. */ } finally { setAttemptBusy(false); } }}><option value="">Без ограничений</option><option value="1">1 попытка</option><option value="2">2 попытки</option><option value="3">3 попытки</option></select></div>
     <div className="assignment-detail-tabs" role="tablist"><button type="button" role="tab" aria-selected={tab === "questions"} className={tab === "questions" ? "selected" : ""} onClick={() => setTab("questions")}>Вопросы и ключи <b>{assignment.questions.length}</b></button><button type="button" role="tab" aria-selected={tab === "submissions"} className={tab === "submissions" ? "selected" : ""} onClick={() => setTab("submissions")}>Работы учеников <b>{submissions.length}</b></button></div>
     {tab === "questions" ? <>{(assignment.instructionsText || assignment.materials.length > 0) && <section className="assignment-materials"><span>ПАМЯТКА ПЕРЕД ТЕСТОМ</span>{assignment.instructionsText && <p>{assignment.instructionsText}</p>}{assignment.materials.length > 0 && <div>{assignment.materials.map(material => <a href={material.url} target="_blank" rel="noreferrer" key={material.id}><b>{material.kind === "pdf" ? "PDF" : "IMG"}</b><span>{material.filename}<small>{formatBytes(material.size)}</small></span><em>Открыть ↗</em></a>)}</div>}</section>}<div className="assignment-detail-note"><span>i</span><p>Показано распознанное содержимое задания. PDF с вопросами и ключами обрабатываются локально; сохраняются только отдельно прикреплённые памятки.</p></div><AssignmentQuestionPages questions={assignment.questions} /></> : submissions.length ? <div className="submission-list">{submissions.map(submission => <SubmissionResultCard key={submission.id} submission={submission} expanded={openSubmission === submission.id} onToggle={() => setOpenSubmission(openSubmission === submission.id ? null : submission.id)} />)}</div> : <div className="empty-inline"><span>♙</span><div><strong>Работ пока нет</strong><p>Ответы учеников появятся здесь сразу после отправки.</p></div></div>}
   </div><footer><button className="secondary" onClick={onClose}>Закрыть</button>{submissions.length > 0 && <button className="export-button" onClick={() => exportSubmissions(assignment, submissions)}>Скачать CSV</button>}<button className="primary" onClick={onShare}>Скопировать ссылку</button></footer></section></div>;
@@ -287,7 +323,7 @@ function SubmissionResultCard({ submission, expanded, onToggle }: { submission: 
     window.requestAnimationFrame(() => document.getElementById(`submission-${submission.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }));
   };
   const pager = <ContentPager label="Ответы" page={page} pages={pages} start={start} end={Math.min(start + DETAIL_PAGE_SIZE, submission.answers.length)} total={submission.answers.length} onChange={changePage} />;
-  return <article className="submission-card" id={`submission-${submission.id}`}><button type="button" className="submission-summary" aria-expanded={expanded} onClick={() => { if (!expanded) setPage(0); onToggle(); }}><span className="student mint">{initials(submission.studentName)}</span><div><strong>{submission.studentName}</strong><small>{submission.studentCode ? `Код: ${submission.studentCode} · ` : ""}{new Date(submission.submittedAt).toLocaleString("ru-RU")}</small></div><b>{submission.score}/{submission.maxScore}<small>{percent}%</small></b><em>{expanded ? "−" : "+"}</em></button>{expanded && <div className="submission-answer-pages">{pages > 1 && pager}<div className="submission-answers">{visibleAnswers.map((answer, index) => <div className={`submission-answer ${answer.status}`} key={answer.id}><span>{start + index + 1}</span><div><h4>{answer.prompt}</h4><p><b>Ответ ученика:</b> {answer.answerText || "—"}</p><p><b>Правильный ответ:</b> {answer.correctAnswer}</p>{answer.feedback && <small>{answer.feedback}</small>}</div><strong>{answer.score}/{answer.points}</strong></div>)}</div>{pages > 1 && pager}</div>}</article>;
+  return <article className="submission-card" id={`submission-${submission.id}`}><button type="button" className="submission-summary" aria-expanded={expanded} onClick={() => { if (!expanded) setPage(0); onToggle(); }}><span className="student mint">{initials(submission.studentName)}</span><div><strong>{submission.studentName}</strong><small>{submission.studentCode ? `Код: ${submission.studentCode} · ` : ""}Попытка {submission.attemptNumber} · {new Date(submission.submittedAt).toLocaleString("ru-RU")}</small></div><b>{submission.score}/{submission.maxScore}<small>{percent}%</small></b><em>{expanded ? "−" : "+"}</em></button>{expanded && <div className="submission-answer-pages">{pages > 1 && pager}<div className="submission-answers">{visibleAnswers.map((answer, index) => <div className={`submission-answer ${answer.status}`} key={answer.id}><span>{start + index + 1}</span><div><h4>{answer.prompt}</h4><p><b>Ответ ученика:</b> {answer.answerText || "—"}</p><p><b>Правильный ответ:</b> {answer.correctAnswer}</p>{answer.feedback && <small>{answer.feedback}</small>}</div><strong>{answer.score}/{answer.points}</strong></div>)}</div>{pages > 1 && pager}</div>}</article>;
 }
 
 function DeleteAssignmentModal({ assignment, busy, onClose, onDelete }: { assignment: Assignment; busy: boolean; onClose: () => void; onDelete: () => Promise<void> }) {
@@ -312,10 +348,10 @@ function Overview({ assignments, students, submissions, onCreate, onResults, onO
 
 function TaskSection({ assignments, onOpen, onShare, onCreate, onStatus, onDelete }: { assignments: Assignment[]; onOpen: (assignment: Assignment) => void; onShare: (assignment: Assignment) => void; onCreate: () => void; onStatus: (assignment: Assignment) => void; onDelete: (assignment: Assignment) => void }) { return <section className="section-block"><div className="section-heading"><div><h3>Активные задания</h3><p>Данные синхронизируются между всеми устройствами</p></div></div>{assignments.length ? <div className="task-list">{assignments.map(item => <TaskCard key={item.id} assignment={item} onOpen={onOpen} onShare={onShare} onStatus={onStatus} onDelete={onDelete} />)}</div> : <EmptyTasks onCreate={onCreate} />}</section>; }
 
-function TaskCard({ assignment, onOpen, onShare, onStatus, onDelete }: { assignment: Assignment; onOpen: (assignment: Assignment) => void; onShare: (assignment: Assignment) => void; onStatus: (assignment: Assignment) => void; onDelete: (assignment: Assignment) => void }) { const closed = assignment.status === "closed"; return <article className={`task-card ${closed ? "closed" : ""}`}><button className="task-open-icon subject-icon lavender" onClick={() => onOpen(assignment)} aria-label={`Открыть задание «${assignment.title}»`}>{assignment.questionCount}</button><button className="task-info task-open-info" onClick={() => onOpen(assignment)} aria-label={`Посмотреть задание «${assignment.title}»`}><span className="task-title"><span className="task-name">{assignment.title}</span><span className={`status ${closed ? "closed" : "live"}`}>{closed ? "Закрыто" : "Автопроверка"}</span></span><span className="task-meta">{assignment.subject} · {assignment.groupName} · {assignment.questionCount} вопр.</span><small className="task-owner">Автор: {assignment.ownerName}</small><span className="progress-row"><strong>{assignment.submitted}</strong><span>работ проверено</span><b>Посмотреть →</b></span></button><div className="deadline"><small>СРОК</small><strong>{formatDue(assignment.dueAt)}</strong></div><div className="task-actions"><button className="share-button" onClick={() => onShare(assignment)} aria-label={`Скопировать ссылку на задание «${assignment.title}»`}>Ссылка ↗</button><button className="status-button" onClick={() => onStatus(assignment)} aria-label={`${closed ? "Открыть" : "Закрыть"} задание «${assignment.title}»`}>{closed ? "Открыть" : "Закрыть"}</button><button className="delete-button" onClick={() => onDelete(assignment)} aria-label={`Удалить задание «${assignment.title}»`} title="Удалить навсегда"><span aria-hidden="true">⌫</span><span className="delete-label">Удалить</span></button></div></article>; }
+function TaskCard({ assignment, onOpen, onShare, onStatus, onDelete }: { assignment: Assignment; onOpen: (assignment: Assignment) => void; onShare: (assignment: Assignment) => void; onStatus: (assignment: Assignment) => void; onDelete: (assignment: Assignment) => void }) { const closed = assignment.status === "closed"; return <article className={`task-card ${closed ? "closed" : ""}`}><button className="task-open-icon subject-icon lavender" onClick={() => onOpen(assignment)} aria-label={`Открыть задание «${assignment.title}»`}>{assignment.questionCount}</button><button className="task-info task-open-info" onClick={() => onOpen(assignment)} aria-label={`Посмотреть задание «${assignment.title}»`}><span className="task-title"><span className="task-name">{assignment.title}</span><span className={`status ${closed ? "closed" : "live"}`}>{closed ? "Закрыто" : "Автопроверка"}</span></span><span className="task-meta">{assignment.subject} · {assignment.groupName} · {assignment.questionCount} вопр. · {attemptsLabel(assignment.maxAttempts).toLocaleLowerCase("ru-RU")}</span><small className="task-owner">Автор: {assignment.ownerName}</small><span className="progress-row"><strong>{assignment.submitted}</strong><span>попыток проверено</span><b>Посмотреть →</b></span></button><div className="deadline"><small>СРОК</small><strong>{formatDue(assignment.dueAt)}</strong></div><div className="task-actions"><button className="share-button" onClick={() => onShare(assignment)} aria-label={`Скопировать ссылку на задание «${assignment.title}»`}>Ссылка ↗</button><button className="status-button" onClick={() => onStatus(assignment)} aria-label={`${closed ? "Открыть" : "Закрыть"} задание «${assignment.title}»`}>{closed ? "Открыть" : "Закрыть"}</button><button className="delete-button" onClick={() => onDelete(assignment)} aria-label={`Удалить задание «${assignment.title}»`} title="Удалить навсегда"><span aria-hidden="true">⌫</span><span className="delete-label">Удалить</span></button></div></article>; }
 
 function EmptyTasks({ onCreate }: { onCreate: () => void }) { return <div className="empty-inline"><span>＋</span><div><strong>Создайте первое задание</strong><p>После сохранения появится настоящая ссылка для учеников.</p></div><button onClick={onCreate}>Начать</button></div>; }
-function Activity({ student, tone }: { student: Student; tone: string }) { const result = student.maxScore ? `${Math.round(student.score / student.maxScore * 100)}%` : "—"; return <div className="activity"><div className={`student ${tone}`}>{initials(student.name)}</div><div><strong>{student.name}</strong><p>{student.submissions} отправленных работ</p></div><span className="score good">{result}</span></div>; }
+function Activity({ student, tone }: { student: Student; tone: string }) { const result = student.maxScore ? `${scorePercent(student.score, student.maxScore)}%` : "—"; return <div className="activity"><div className={`student ${tone}`}>{initials(student.name)}</div><div><strong>{student.name}</strong><p>{student.assignmentsCompleted} заданий · {student.attempts} попыток</p></div><span className="score good">{result}</span></div>; }
 
 function Assignments({ assignments, onCreate, onOpen, onShare, onStatus, onDelete }: { assignments: Assignment[]; onCreate: () => void; onOpen: (assignment: Assignment) => void; onShare: (assignment: Assignment) => void; onStatus: (assignment: Assignment) => void; onDelete: (assignment: Assignment) => void }) {
   const [query, setQuery] = useState("");
@@ -337,9 +373,21 @@ function Assignments({ assignments, onCreate, onOpen, onShare, onStatus, onDelet
 }
 function Stat({ value, label }: { value: number; label: string }) { return <div className="stat"><strong>{value}</strong><span>{label}</span></div>; }
 
-function Students({ students, submissions }: { students: Student[]; submissions: number }) { const [currentTime] = useState(() => Date.now()); return <div className="page-stack"><section className="stats-row"><Stat value={students.length} label="Учеников" /><Stat value={submissions} label="Всего ответов" /><Stat value={students.filter(item => currentTime - item.lastSubmittedAt < 86400000).length} label="Активны сегодня" /></section><section className="section-block large"><div className="section-heading"><div><h3>Ученики</h3><p>Список формируется из отправленных работ</p></div></div>{students.length ? <div className="student-table"><div className="table-head"><span>УЧЕНИК</span><span>РАБОТ</span><span>СРЕДНИЙ РЕЗУЛЬТАТ</span></div>{students.map((item, index) => <div className="student-row" key={`${item.name}-${item.code ?? index}`}><div className={`student ${["purple", "coral", "blue", "mint"][index % 4]}`}>{initials(item.name)}</div><strong>{item.name}</strong><span>{item.submissions}</span><b>{item.maxScore ? `${Math.round(item.score / item.maxScore * 100)}%` : "—"}</b></div>)}</div> : <div className="empty-inline"><span>♙</span><div><strong>Пока нет учеников</strong><p>Они появятся здесь после отправки задания.</p></div></div>}</section></div>; }
+function Students({ students, submissions, onOpen }: { students: Student[]; submissions: number; onOpen: (student: Student) => void }) { const [currentTime] = useState(() => Date.now()); return <div className="page-stack"><section className="stats-row"><Stat value={students.length} label="Учеников" /><Stat value={submissions} label="Всего попыток" /><Stat value={students.filter(item => currentTime - item.lastSubmittedAt < 86400000).length} label="Активны сегодня" /></section><section className="section-block large"><div className="section-heading"><div><h3>Ученики</h3><p>Откройте карточку, чтобы увидеть историю и динамику результатов</p></div></div>{students.length ? <div className="student-table"><div className="table-head"><span>УЧЕНИК</span><span>ЗАДАНИЙ</span><span>СРЕДНИЙ РЕЗУЛЬТАТ</span></div>{students.map((item, index) => <button type="button" className="student-row" key={item.key} onClick={() => onOpen(item)} aria-label={`Открыть результаты ученика ${item.name}`}><span className={`student ${["purple", "coral", "blue", "mint"][index % 4]}`}>{initials(item.name)}</span><span className="student-row-name"><strong>{item.name}</strong><small>{item.code ? `Код: ${item.code}` : "Без кода"}</small></span><span className="student-row-count"><b>{item.assignmentsCompleted}</b><small>{item.attempts} попыток</small></span><b>{item.maxScore ? `${scorePercent(item.score, item.maxScore)}%` : "—"}</b></button>)}</div> : <div className="empty-inline"><span>♙</span><div><strong>Пока нет учеников</strong><p>Они появятся здесь после отправки задания.</p></div></div>}</section></div>; }
 
-type CreatePayload = { title: string; subject: string; groupName: string; instructionsText: string; dueAt: string | null; questions: ImportedQuestion[]; materialFiles: File[] };
+function StudentDetailModal({ student, detail, loading, error, onClose }: { student: Student; detail: StudentDetail | null; loading: boolean; error: string; onClose: () => void }) {
+  const profile = detail?.student ?? student;
+  return <div className="modal-backdrop"><section className="modal student-detail-modal" role="dialog" aria-modal="true" aria-labelledby="student-detail-title"><header><div><span className="modal-step">КАРТОЧКА УЧЕНИКА</span><h2 id="student-detail-title">{profile.name}</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><div className="student-detail-content">{loading ? <div className="student-profile-loading" role="status">Собираем историю результатов…</div> : error ? <div className="form-error">{error}</div> : detail ? <><div className="student-profile-identity"><span className="student mint">{initials(detail.student.name)}</span><div><strong>{detail.student.name}</strong><small>{detail.student.code ? `Код ученика: ${detail.student.code}` : "Код не указан — история объединяется по имени"}</small></div></div><div className="student-profile-stats"><div><small>ЗАДАНИЙ</small><strong>{detail.student.assignmentsCompleted}</strong></div><div><small>ПОПЫТОК</small><strong>{detail.student.attempts}</strong></div><div><small>СРЕДНИЙ РЕЗУЛЬТАТ</small><strong>{detail.student.averagePercent}%</strong></div><div><small>ПОСЛЕДНЯЯ АКТИВНОСТЬ</small><strong>{new Date(detail.student.lastSubmittedAt).toLocaleDateString("ru-RU")}</strong></div></div>{!detail.student.code && <div className="student-profile-warning">Для более точной истории используйте один постоянный код ученика во всех заданиях.</div>}<section className="student-trend"><div><span>ДИНАМИКА</span><h3>Последние результаты</h3></div><StudentTrendChart items={detail.trend} /></section><section className="student-history"><div><span>ИСТОРИЯ</span><h3>Все попытки</h3></div>{detail.history.map(item => <article key={item.submissionId}><div><strong>{item.title}</strong><small>{item.subject} · {item.groupName} · {new Date(item.submittedAt).toLocaleString("ru-RU")}</small><small>Попытка {item.attemptNumber}{item.maxAttempts === null ? " · без ограничений" : ` из ${item.maxAttempts}`} · Автор: {item.ownerName}</small></div><b className={item.status === "review" ? "pending" : item.percent >= 70 ? "good" : "low"}>{item.score}/{item.maxScore}<small>{item.percent}%</small></b></article>)}</section></> : null}</div><footer><button className="primary" onClick={onClose}>Закрыть</button></footer></section></div>;
+}
+
+function StudentTrendChart({ items }: { items: StudentDetail["trend"] }) {
+  if (items.length < 2) return <div className="student-trend-empty">Динамика появится после выполнения двух разных заданий.</div>;
+  const width = 600; const height = 170; const side = 28; const usableWidth = width - side * 2; const usableHeight = height - side * 2;
+  const points = items.map((item, index) => ({ ...item, x: side + index * usableWidth / Math.max(1, items.length - 1), y: side + (100 - item.percent) / 100 * usableHeight }));
+  return <div className="student-trend-visual"><svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Динамика результатов: ${items.map(item => `${item.percent}%`).join(", ")}`}><line x1={side} y1={side} x2={width - side} y2={side} /><line x1={side} y1={height / 2} x2={width - side} y2={height / 2} /><line x1={side} y1={height - side} x2={width - side} y2={height - side} /><polyline points={points.map(point => `${point.x},${point.y}`).join(" ")} />{points.map(point => <g key={point.submissionId}><circle cx={point.x} cy={point.y} r="6" /><text x={point.x} y={Math.max(14, point.y - 12)} textAnchor="middle">{point.percent}%</text></g>)}</svg><div><span>{new Date(items[0].submittedAt).toLocaleDateString("ru-RU")}</span><span>{new Date(items.at(-1)!.submittedAt).toLocaleDateString("ru-RU")}</span></div></div>;
+}
+
+type CreatePayload = { title: string; subject: string; groupName: string; instructionsText: string; dueAt: string | null; maxAttempts: number | null; questions: ImportedQuestion[]; materialFiles: File[] };
 function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (payload: CreatePayload) => Promise<void> }) {
   const [method, setMethod] = useState<"pdf" | "manual">("pdf");
   const [type, setType] = useState<"test" | "text">("test");
@@ -352,6 +400,7 @@ function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (pay
   const [options, setOptions] = useState(["", "", ""]);
   const [points, setPoints] = useState<1 | 2>(1);
   const [dueAt, setDueAt] = useState("");
+  const [maxAttempts, setMaxAttempts] = useState<number | null>(null);
   const [instructionsText, setInstructionsText] = useState("");
   const [materialFiles, setMaterialFiles] = useState<File[]>([]);
   const [practiceFile, setPracticeFile] = useState<File | null>(null);
@@ -421,7 +470,7 @@ function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (pay
       acceptedAnswers: type === "text" ? accepted.split(/[;\n]+/).map(value => value.trim()).filter(Boolean) : [],
       points,
     }];
-    try { await onCreate({ title, subject, groupName, instructionsText, dueAt: dueAt ? new Date(dueAt).toISOString() : null, questions, materialFiles }); }
+    try { await onCreate({ title, subject, groupName, instructionsText, dueAt: dueAt ? new Date(dueAt).toISOString() : null, maxAttempts, questions, materialFiles }); }
     catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось создать задание"); setBusy(false); }
   };
 
@@ -429,7 +478,7 @@ function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (pay
     <div className="creation-method" role="tablist" aria-label="Способ создания"><button type="button" role="tab" aria-selected={method === "pdf"} className={method === "pdf" ? "selected" : ""} onClick={() => { setMethod("pdf"); setMessage(""); }}>Из двух PDF</button><button type="button" role="tab" aria-selected={method === "manual"} className={method === "manual" ? "selected" : ""} onClick={() => { setMethod("manual"); setMessage(""); }}>Вручную</button></div>
     {method === "manual" && <div className="type-choice"><button type="button" className={type === "test" ? "selected" : ""} onClick={() => setType("test")}><span>ABC</span><strong>Тест</strong><small>Один вариант ответа</small></button><button type="button" className={type === "text" ? "selected" : ""} onClick={() => setType("text")}><span>Aa</span><strong>Своими словами</strong><small>Автоматическая оценка</small></button></div>}
     <div className="form-grid">
-      <label className="wide">Название задания<input value={title} onChange={event => setTitle(event.target.value)} placeholder="Например, Questions Practice" /></label><label>Предмет<input value={subject} onChange={event => setSubject(event.target.value)} /></label><label>Класс<input value={groupName} onChange={event => setGroupName(event.target.value)} /></label><label className="wide">Срок выполнения<input type="datetime-local" value={dueAt} onChange={event => setDueAt(event.target.value)} /></label>
+      <label className="wide">Название задания<input value={title} onChange={event => setTitle(event.target.value)} placeholder="Например, Questions Practice" /></label><label>Предмет<input value={subject} onChange={event => setSubject(event.target.value)} /></label><label>Класс<input value={groupName} onChange={event => setGroupName(event.target.value)} /></label><label>Срок выполнения<input type="datetime-local" value={dueAt} onChange={event => setDueAt(event.target.value)} /></label><label>Количество попыток<select value={maxAttempts ?? ""} onChange={event => setMaxAttempts(event.target.value ? Number(event.target.value) : null)}><option value="">Без ограничений</option><option value="1">1 попытка</option><option value="2">2 попытки</option><option value="3">3 попытки</option></select><small className="hint">При лимите ученику потребуется постоянный код.</small></label>
       <section className="wide points-choice"><div><strong>Баллы за правильный ответ</strong><small>Можно изменить отдельно у каждого распознанного вопроса</small></div><div><button type="button" className={points === 1 ? "selected" : ""} onClick={() => { setPoints(1); setImported(items => items.map(item => ({ ...item, points: 1 }))); }}>1 балл</button><button type="button" className={points === 2 ? "selected" : ""} onClick={() => { setPoints(2); setImported(items => items.map(item => ({ ...item, points: 2 }))); }}>2 балла</button></div></section>
       <section className="wide briefing-editor"><div><strong>Памятка перед тестом <small>необязательно</small></strong><p>Ученик увидит правила и материалы до начала задания.</p></div><textarea value={instructionsText} onChange={event => setInstructionsText(event.target.value)} maxLength={10000} placeholder="Напишите правила, формулы, подсказки или порядок выполнения…" /><label className="material-picker"><input type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp" onChange={event => chooseMaterials(event.target.files)} /><span>＋ Прикрепить PDF или изображения</span><small>До {MAX_MATERIAL_FILES} файлов, каждый до 8 МБ</small></label>{materialFiles.length > 0 && <div className="material-file-list">{materialFiles.map((file, index) => <div key={`${file.name}-${file.lastModified}`}><b>{/\.pdf$/i.test(file.name) ? "PDF" : "IMG"}</b><span>{file.name}<small>{formatBytes(file.size)}</small></span><button type="button" aria-label={`Убрать ${file.name}`} onClick={() => setMaterialFiles(items => items.filter((_, itemIndex) => itemIndex !== index))}>×</button></div>)}</div>}</section>
       {method === "pdf" ? <>
