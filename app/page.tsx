@@ -37,6 +37,8 @@ export default function Home() {
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
+  const [closeCandidate, setCloseCandidate] = useState<Assignment | null>(null);
+  const [statusBusy, setStatusBusy] = useState(false);
   const [deleteCandidate, setDeleteCandidate] = useState<Assignment | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [detailAssignment, setDetailAssignment] = useState<AssignmentDetail | null>(null);
@@ -64,7 +66,7 @@ export default function Home() {
     };
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
-      navigator.serviceWorker.register("/sw.js?v=10", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => undefined);
+      navigator.serviceWorker.register("/sw.js?v=11", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => undefined);
     }
     api<{ user: User }>("/api/auth/me").then(data => { setUser(data.user); return loadData(); }).catch(() => undefined).finally(() => setAuthLoading(false));
     const onInstall = (event: Event) => { event.preventDefault(); setInstallEvent(event); };
@@ -73,6 +75,13 @@ export default function Home() {
   }, [loadData]);
 
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(""), 2800); return () => window.clearTimeout(timer); }, [toast]);
+  useEffect(() => {
+    const modalOpen = createOpen || Boolean(inviteUrl) || Boolean(detailAssignment) || settingsOpen || Boolean(closeCandidate) || Boolean(deleteCandidate);
+    if (!modalOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = previousOverflow; };
+  }, [closeCandidate, createOpen, deleteCandidate, detailAssignment, inviteUrl, settingsOpen]);
 
   if (authLoading) return <LoadingScreen />;
   if (!user) return <AuthScreen onAuthenticated={(next) => { setUser(next); loadData().catch(error => setToast(error.message)); }} />;
@@ -105,7 +114,19 @@ export default function Home() {
       await api(`/api/assignments/${assignment.id}`, { method: "PATCH", body: JSON.stringify({ status }) });
       setAssignments(items => items.map(item => item.id === assignment.id ? { ...item, status } : item));
       setToast(status === "closed" ? "Задание закрыто — ответы больше не принимаются" : "Задание снова открыто");
-    } catch (error) { setToast(error instanceof Error ? error.message : "Не удалось изменить задание"); }
+      return true;
+    } catch (error) { setToast(error instanceof Error ? error.message : "Не удалось изменить задание"); return false; }
+  };
+  const requestAssignmentStatus = (assignment: Assignment) => {
+    if (assignment.status === "active") setCloseCandidate(assignment);
+    else void updateAssignmentStatus(assignment);
+  };
+  const closeAssignment = async () => {
+    if (!closeCandidate) return;
+    setStatusBusy(true);
+    const changed = await updateAssignmentStatus(closeCandidate);
+    setStatusBusy(false);
+    if (changed) setCloseCandidate(null);
   };
   const deleteAssignment = async () => {
     if (!deleteCandidate) return;
@@ -142,8 +163,8 @@ export default function Home() {
     </aside>
     <section className="workspace">
       <header className="topbar"><div><p className="eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</p><h1>{view === "overview" ? `Добрый день, ${user.name.split(" ")[0]}!` : view === "assignments" ? "Задания" : "Результаты"}</h1></div><div className="top-actions"><button className="settings-action" aria-label="Настройки аккаунта" title="Настройки аккаунта" onClick={() => setSettingsOpen(true)}>⚙</button>{user.role === "admin" && <button className="invite-action" aria-label="Добавить преподавателя" onClick={inviteTeacher}>＋ Преподаватель</button>}<button className="primary" aria-label="Новое задание" onClick={() => setCreateOpen(true)}>＋ Новое задание</button></div></header>
-      {view === "overview" && <Overview assignments={activeAssignments} students={students} submissions={totalSubmissions} onCreate={() => setCreateOpen(true)} onResults={() => setView("students")} onOpen={openAssignment} onShare={share} onStatus={updateAssignmentStatus} onDelete={setDeleteCandidate} />}
-      {view === "assignments" && <Assignments assignments={assignments} onCreate={() => setCreateOpen(true)} onOpen={openAssignment} onShare={share} onStatus={updateAssignmentStatus} onDelete={setDeleteCandidate} />}
+      {view === "overview" && <Overview assignments={activeAssignments} students={students} submissions={totalSubmissions} onCreate={() => setCreateOpen(true)} onResults={() => setView("students")} onOpen={openAssignment} onShare={share} onStatus={requestAssignmentStatus} onDelete={setDeleteCandidate} />}
+      {view === "assignments" && <Assignments assignments={assignments} onCreate={() => setCreateOpen(true)} onOpen={openAssignment} onShare={share} onStatus={requestAssignmentStatus} onDelete={setDeleteCandidate} />}
       {view === "students" && <Students students={students} submissions={totalSubmissions} />}
     </section>
     {createOpen && <CreateTask onClose={() => setCreateOpen(false)} onCreate={async payload => { const { materialFiles, ...assignmentPayload } = payload; const data = await api<{ assignment: Assignment }>("/api/assignments", { method: "POST", body: JSON.stringify(assignmentPayload) }); try { for (const file of materialFiles) await uploadMaterial(data.assignment.id, file); } catch (error) { await api(`/api/assignments/${data.assignment.id}`, { method: "DELETE", body: "{}" }).catch(() => undefined); throw error; } setAssignments(items => [data.assignment, ...items]); setCreateOpen(false); setView("assignments"); setToast("Задание создано — ссылка готова"); }} />}
@@ -151,6 +172,7 @@ export default function Home() {
     {detailAssignment && <AssignmentDetailModal assignment={detailAssignment} submissions={detailSubmissions} onClose={() => setDetailAssignment(null)} onShare={() => share(detailAssignment)} />}
     {detailLoading && <div className="detail-loading" role="status"><span className="brand-mark">п</span><strong>Открываем задание…</strong></div>}
     {settingsOpen && <AccountSettingsModal user={user} onClose={() => setSettingsOpen(false)} onToast={setToast} />}
+    {closeCandidate && <CloseAssignmentModal assignment={closeCandidate} busy={statusBusy} onClose={() => !statusBusy && setCloseCandidate(null)} onConfirm={closeAssignment} />}
     {deleteCandidate && <DeleteAssignmentModal assignment={deleteCandidate} busy={deleteBusy} onClose={() => !deleteBusy && setDeleteCandidate(null)} onDelete={deleteAssignment} />}
     {toast && <div className="toast" role="status"><span>✓</span>{toast}</div>}
   </main>;
@@ -159,7 +181,7 @@ export default function Home() {
 function LoadingScreen() { return <main className="loading-page"><span className="brand-mark">п</span><p>Загружаем рабочее пространство…</p></main>; }
 
 function InviteModal({ url, onClose, onCopy }: { url: string; onClose: () => void; onCopy: () => Promise<void> }) {
-  return <div className="modal-backdrop"><section className="modal invite-modal"><header><div><span className="modal-step">ОДНОРАЗОВОЕ ПРИГЛАШЕНИЕ</span><h2>Новый преподаватель</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><div className="invite-content"><p>Отправьте эту ссылку Свете. Она сама укажет имя, email и пароль. Приглашение действует 7 дней и только один раз.</p><input value={url} readOnly aria-label="Ссылка-приглашение" /><button className="primary" onClick={onCopy}>Скопировать ссылку</button></div></section></div>;
+  return <div className="modal-backdrop"><section className="modal invite-modal" role="dialog" aria-modal="true" aria-labelledby="invite-title"><header><div><span className="modal-step">ОДНОРАЗОВОЕ ПРИГЛАШЕНИЕ</span><h2 id="invite-title">Новый преподаватель</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><div className="invite-content"><p>Отправьте эту ссылку Свете. Она сама укажет имя, email и пароль. Приглашение действует 7 дней и только один раз.</p><input value={url} readOnly aria-label="Ссылка-приглашение" /><button className="primary" onClick={onCopy}>Скопировать ссылку</button></div></section></div>;
 }
 
 function AccountSettingsModal({ user, onClose, onToast }: { user: User; onClose: () => void; onToast: (message: string) => void }) {
@@ -226,17 +248,54 @@ function exportSubmissions(assignment: AssignmentDetail, submissions: Assignment
 
 function AssignmentDetailModal({ assignment, submissions, onClose, onShare }: { assignment: AssignmentDetail; submissions: AssignmentSubmission[]; onClose: () => void; onShare: () => void }) {
   const [tab, setTab] = useState<"questions" | "submissions">("questions");
-  const [openSubmission, setOpenSubmission] = useState<string | null>(submissions[0]?.id ?? null);
+  const [openSubmission, setOpenSubmission] = useState<string | null>(null);
   return <div className="modal-backdrop"><section className="modal assignment-detail-modal" role="dialog" aria-modal="true" aria-labelledby="assignment-detail-title"><header><div><span className="modal-step">СОДЕРЖИМОЕ ЗАДАНИЯ</span><h2 id="assignment-detail-title">{assignment.title}</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><div className="assignment-detail-content">
     <div className="assignment-owner">Создал(а): <strong>{assignment.ownerName}</strong> <span>{assignment.ownerEmail}</span></div>
     <div className="assignment-detail-summary"><div><small>ПРЕДМЕТ</small><strong>{assignment.subject}</strong></div><div><small>КЛАСС</small><strong>{assignment.groupName}</strong></div><div><small>ВОПРОСОВ</small><strong>{assignment.questions.length}</strong></div><div><small>СРОК</small><strong>{formatDue(assignment.dueAt)}</strong></div></div>
     <div className="assignment-detail-tabs" role="tablist"><button type="button" role="tab" aria-selected={tab === "questions"} className={tab === "questions" ? "selected" : ""} onClick={() => setTab("questions")}>Вопросы и ключи <b>{assignment.questions.length}</b></button><button type="button" role="tab" aria-selected={tab === "submissions"} className={tab === "submissions" ? "selected" : ""} onClick={() => setTab("submissions")}>Работы учеников <b>{submissions.length}</b></button></div>
-    {tab === "questions" ? <>{(assignment.instructionsText || assignment.materials.length > 0) && <section className="assignment-materials"><span>ПАМЯТКА ПЕРЕД ТЕСТОМ</span>{assignment.instructionsText && <p>{assignment.instructionsText}</p>}{assignment.materials.length > 0 && <div>{assignment.materials.map(material => <a href={material.url} target="_blank" rel="noreferrer" key={material.id}><b>{material.kind === "pdf" ? "PDF" : "IMG"}</b><span>{material.filename}<small>{formatBytes(material.size)}</small></span><em>Открыть ↗</em></a>)}</div>}</section>}<div className="assignment-detail-note"><span>i</span><p>Показано распознанное содержимое задания. PDF с вопросами и ключами обрабатываются локально; сохраняются только отдельно прикреплённые памятки.</p></div><div className="assignment-question-list">{assignment.questions.map((question, index) => <article className="assignment-question-card" key={question.id}><div className="assignment-question-heading"><span>{index + 1}</span><div><small>{question.type === "test" ? "ВЫБОР ОТВЕТА" : "КОРОТКИЙ ОТВЕТ"}</small><b>{question.points} {pointsLabel(question.points)}</b></div></div><h3>{question.prompt}</h3>{question.type === "test" ? <div className="assignment-options">{question.options.map((option, optionIndex) => { const correct = option === question.correctAnswer; return <div className={correct ? "correct" : ""} key={`${question.id}-${optionIndex}`}><span>{String.fromCharCode(65 + optionIndex)}</span><p>{option}</p>{correct && <b>✓ Правильный</b>}</div>; })}</div> : <div className="assignment-answer"><small>ПРАВИЛЬНЫЙ ОТВЕТ</small><strong>{question.correctAnswer}</strong>{question.acceptedAnswers.length > 0 && <p><span>Также принимаются:</span> {question.acceptedAnswers.join("; ")}</p>}</div>}</article>)}</div></> : submissions.length ? <div className="submission-list">{submissions.map(submission => { const expanded = openSubmission === submission.id; const percent = submission.maxScore ? Math.round(submission.score / submission.maxScore * 100) : 0; return <article className="submission-card" key={submission.id}><button type="button" className="submission-summary" aria-expanded={expanded} onClick={() => setOpenSubmission(expanded ? null : submission.id)}><span className="student mint">{initials(submission.studentName)}</span><div><strong>{submission.studentName}</strong><small>{submission.studentCode ? `Код: ${submission.studentCode} · ` : ""}{new Date(submission.submittedAt).toLocaleString("ru-RU")}</small></div><b>{submission.score}/{submission.maxScore}<small>{percent}%</small></b><em>{expanded ? "−" : "+"}</em></button>{expanded && <div className="submission-answers">{submission.answers.map((answer, index) => <div className={`submission-answer ${answer.status}`} key={answer.id}><span>{index + 1}</span><div><h4>{answer.prompt}</h4><p><b>Ответ ученика:</b> {answer.answerText || "—"}</p><p><b>Правильный ответ:</b> {answer.correctAnswer}</p>{answer.feedback && <small>{answer.feedback}</small>}</div><strong>{answer.score}/{answer.points}</strong></div>)}</div>}</article>; })}</div> : <div className="empty-inline"><span>♙</span><div><strong>Работ пока нет</strong><p>Ответы учеников появятся здесь сразу после отправки.</p></div></div>}
+    {tab === "questions" ? <>{(assignment.instructionsText || assignment.materials.length > 0) && <section className="assignment-materials"><span>ПАМЯТКА ПЕРЕД ТЕСТОМ</span>{assignment.instructionsText && <p>{assignment.instructionsText}</p>}{assignment.materials.length > 0 && <div>{assignment.materials.map(material => <a href={material.url} target="_blank" rel="noreferrer" key={material.id}><b>{material.kind === "pdf" ? "PDF" : "IMG"}</b><span>{material.filename}<small>{formatBytes(material.size)}</small></span><em>Открыть ↗</em></a>)}</div>}</section>}<div className="assignment-detail-note"><span>i</span><p>Показано распознанное содержимое задания. PDF с вопросами и ключами обрабатываются локально; сохраняются только отдельно прикреплённые памятки.</p></div><AssignmentQuestionPages questions={assignment.questions} /></> : submissions.length ? <div className="submission-list">{submissions.map(submission => <SubmissionResultCard key={submission.id} submission={submission} expanded={openSubmission === submission.id} onToggle={() => setOpenSubmission(openSubmission === submission.id ? null : submission.id)} />)}</div> : <div className="empty-inline"><span>♙</span><div><strong>Работ пока нет</strong><p>Ответы учеников появятся здесь сразу после отправки.</p></div></div>}
   </div><footer><button className="secondary" onClick={onClose}>Закрыть</button>{submissions.length > 0 && <button className="export-button" onClick={() => exportSubmissions(assignment, submissions)}>Скачать CSV</button>}<button className="primary" onClick={onShare}>Скопировать ссылку</button></footer></section></div>;
+}
+
+const DETAIL_PAGE_SIZE = 10;
+
+function ContentPager({ label, page, pages, start, end, total, onChange }: { label: string; page: number; pages: number; start: number; end: number; total: number; onChange: (page: number) => void }) {
+  return <div className="content-pager"><span>{label} {start + 1}–{end} из {total}</span><div><button type="button" onClick={() => onChange(page - 1)} disabled={page === 0} aria-label="Предыдущая страница">←</button><b>{page + 1}/{pages}</b><button type="button" onClick={() => onChange(page + 1)} disabled={page === pages - 1} aria-label="Следующая страница">→</button></div></div>;
+}
+
+function AssignmentQuestionPages({ questions }: { questions: AssignmentQuestion[] }) {
+  const [page, setPage] = useState(0);
+  const pages = Math.max(1, Math.ceil(questions.length / DETAIL_PAGE_SIZE));
+  const start = page * DETAIL_PAGE_SIZE;
+  const visibleQuestions = questions.slice(start, start + DETAIL_PAGE_SIZE);
+  const changePage = (nextPage: number) => {
+    setPage(Math.max(0, Math.min(nextPage, pages - 1)));
+    window.requestAnimationFrame(() => document.querySelector(".assignment-question-pages")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
+  const pager = <ContentPager label="Вопросы" page={page} pages={pages} start={start} end={Math.min(start + DETAIL_PAGE_SIZE, questions.length)} total={questions.length} onChange={changePage} />;
+  return <section className="assignment-question-pages">{pages > 1 && pager}<div className="assignment-question-list">{visibleQuestions.map((question, index) => <article className="assignment-question-card" key={question.id}><div className="assignment-question-heading"><span>{start + index + 1}</span><div><small>{question.type === "test" ? "ВЫБОР ОТВЕТА" : "КОРОТКИЙ ОТВЕТ"}</small><b>{question.points} {pointsLabel(question.points)}</b></div></div><h3>{question.prompt}</h3>{question.type === "test" ? <div className="assignment-options">{question.options.map((option, optionIndex) => { const correct = option === question.correctAnswer; return <div className={correct ? "correct" : ""} key={`${question.id}-${optionIndex}`}><span>{String.fromCharCode(65 + optionIndex)}</span><p>{option}</p>{correct && <b>✓ Правильный</b>}</div>; })}</div> : <div className="assignment-answer"><small>ПРАВИЛЬНЫЙ ОТВЕТ</small><strong>{question.correctAnswer}</strong>{question.acceptedAnswers.length > 0 && <p><span>Также принимаются:</span> {question.acceptedAnswers.join("; ")}</p>}</div>}</article>)}</div>{pages > 1 && pager}</section>;
+}
+
+function SubmissionResultCard({ submission, expanded, onToggle }: { submission: AssignmentSubmission; expanded: boolean; onToggle: () => void }) {
+  const [page, setPage] = useState(0);
+  const pages = Math.max(1, Math.ceil(submission.answers.length / DETAIL_PAGE_SIZE));
+  const start = page * DETAIL_PAGE_SIZE;
+  const visibleAnswers = submission.answers.slice(start, start + DETAIL_PAGE_SIZE);
+  const percent = submission.maxScore ? Math.round(submission.score / submission.maxScore * 100) : 0;
+  const changePage = (nextPage: number) => {
+    setPage(Math.max(0, Math.min(nextPage, pages - 1)));
+    window.requestAnimationFrame(() => document.getElementById(`submission-${submission.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
+  const pager = <ContentPager label="Ответы" page={page} pages={pages} start={start} end={Math.min(start + DETAIL_PAGE_SIZE, submission.answers.length)} total={submission.answers.length} onChange={changePage} />;
+  return <article className="submission-card" id={`submission-${submission.id}`}><button type="button" className="submission-summary" aria-expanded={expanded} onClick={() => { if (!expanded) setPage(0); onToggle(); }}><span className="student mint">{initials(submission.studentName)}</span><div><strong>{submission.studentName}</strong><small>{submission.studentCode ? `Код: ${submission.studentCode} · ` : ""}{new Date(submission.submittedAt).toLocaleString("ru-RU")}</small></div><b>{submission.score}/{submission.maxScore}<small>{percent}%</small></b><em>{expanded ? "−" : "+"}</em></button>{expanded && <div className="submission-answer-pages">{pages > 1 && pager}<div className="submission-answers">{visibleAnswers.map((answer, index) => <div className={`submission-answer ${answer.status}`} key={answer.id}><span>{start + index + 1}</span><div><h4>{answer.prompt}</h4><p><b>Ответ ученика:</b> {answer.answerText || "—"}</p><p><b>Правильный ответ:</b> {answer.correctAnswer}</p>{answer.feedback && <small>{answer.feedback}</small>}</div><strong>{answer.score}/{answer.points}</strong></div>)}</div>{pages > 1 && pager}</div>}</article>;
 }
 
 function DeleteAssignmentModal({ assignment, busy, onClose, onDelete }: { assignment: Assignment; busy: boolean; onClose: () => void; onDelete: () => Promise<void> }) {
   return <div className="modal-backdrop"><section className="modal delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-assignment-title"><header><div><span className="modal-step">НЕОБРАТИМОЕ ДЕЙСТВИЕ</span><h2 id="delete-assignment-title">Удалить задание?</h2></div><button className="close" onClick={onClose} aria-label="Закрыть" disabled={busy}>×</button></header><div className="delete-content"><p>Задание <strong>«{assignment.title}»</strong> будет удалено навсегда.</p><div className="delete-summary"><span>{assignment.questionCount}<small>вопросов</small></span><span>{assignment.submitted}<small>результатов</small></span></div>{assignment.submitted > 0 && <div className="delete-warning">Вместе с заданием удалятся ответы учеников и статистика. Восстановить их не получится.</div>}<footer><button className="secondary" onClick={onClose} disabled={busy}>Отмена</button><button className="danger-button" onClick={onDelete} disabled={busy}>{busy ? "Удаляем…" : "Удалить навсегда"}</button></footer></div></section></div>;
+}
+
+function CloseAssignmentModal({ assignment, busy, onClose, onConfirm }: { assignment: Assignment; busy: boolean; onClose: () => void; onConfirm: () => Promise<void> }) {
+  return <div className="modal-backdrop"><section className="modal status-modal" role="dialog" aria-modal="true" aria-labelledby="close-assignment-title"><header><div><span className="modal-step">ИЗМЕНЕНИЕ ДОСТУПА</span><h2 id="close-assignment-title">Закрыть задание?</h2></div><button className="close" onClick={onClose} aria-label="Закрыть окно" disabled={busy}>×</button></header><div className="status-content"><p>Ученики больше не смогут открыть <strong>«{assignment.title}»</strong> и отправить ответы.</p><div className="status-warning"><span>i</span><p>Задание и уже полученные результаты сохранятся. Его можно будет снова открыть в любой момент.</p></div><footer><button className="secondary" onClick={onClose} disabled={busy}>Отмена</button><button className="status-confirm" onClick={onConfirm} disabled={busy}>{busy ? "Закрываем…" : "Закрыть задание"}</button></footer></div></section></div>;
 }
 
 function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) => void }) {
@@ -253,7 +312,7 @@ function Overview({ assignments, students, submissions, onCreate, onResults, onO
 
 function TaskSection({ assignments, onOpen, onShare, onCreate, onStatus, onDelete }: { assignments: Assignment[]; onOpen: (assignment: Assignment) => void; onShare: (assignment: Assignment) => void; onCreate: () => void; onStatus: (assignment: Assignment) => void; onDelete: (assignment: Assignment) => void }) { return <section className="section-block"><div className="section-heading"><div><h3>Активные задания</h3><p>Данные синхронизируются между всеми устройствами</p></div></div>{assignments.length ? <div className="task-list">{assignments.map(item => <TaskCard key={item.id} assignment={item} onOpen={onOpen} onShare={onShare} onStatus={onStatus} onDelete={onDelete} />)}</div> : <EmptyTasks onCreate={onCreate} />}</section>; }
 
-function TaskCard({ assignment, onOpen, onShare, onStatus, onDelete }: { assignment: Assignment; onOpen: (assignment: Assignment) => void; onShare: (assignment: Assignment) => void; onStatus: (assignment: Assignment) => void; onDelete: (assignment: Assignment) => void }) { const closed = assignment.status === "closed"; return <article className={`task-card ${closed ? "closed" : ""}`}><button className="task-open-icon subject-icon lavender" onClick={() => onOpen(assignment)} aria-label={`Открыть задание «${assignment.title}»`}>{assignment.questionCount}</button><button className="task-info task-open-info" onClick={() => onOpen(assignment)}><div className="task-title"><h4>{assignment.title}</h4><span className={`status ${closed ? "closed" : "live"}`}>{closed ? "Закрыто" : "Автопроверка"}</span></div><p>{assignment.subject} · {assignment.groupName} · {assignment.questionCount} вопр.</p><small className="task-owner">Автор: {assignment.ownerName}</small><div className="progress-row"><strong>{assignment.submitted}</strong><span>работ проверено</span><b>Посмотреть →</b></div></button><div className="deadline"><small>СРОК</small><strong>{formatDue(assignment.dueAt)}</strong></div><div className="task-actions"><button className="share-button" onClick={() => onShare(assignment)}>Ссылка ↗</button><button className="status-button" onClick={() => onStatus(assignment)}>{closed ? "Открыть" : "Закрыть"}</button><button className="delete-button" onClick={() => onDelete(assignment)} aria-label={`Удалить задание «${assignment.title}»`} title="Удалить навсегда"><span aria-hidden="true">⌫</span><span className="delete-label">Удалить</span></button></div></article>; }
+function TaskCard({ assignment, onOpen, onShare, onStatus, onDelete }: { assignment: Assignment; onOpen: (assignment: Assignment) => void; onShare: (assignment: Assignment) => void; onStatus: (assignment: Assignment) => void; onDelete: (assignment: Assignment) => void }) { const closed = assignment.status === "closed"; return <article className={`task-card ${closed ? "closed" : ""}`}><button className="task-open-icon subject-icon lavender" onClick={() => onOpen(assignment)} aria-label={`Открыть задание «${assignment.title}»`}>{assignment.questionCount}</button><button className="task-info task-open-info" onClick={() => onOpen(assignment)} aria-label={`Посмотреть задание «${assignment.title}»`}><span className="task-title"><span className="task-name">{assignment.title}</span><span className={`status ${closed ? "closed" : "live"}`}>{closed ? "Закрыто" : "Автопроверка"}</span></span><span className="task-meta">{assignment.subject} · {assignment.groupName} · {assignment.questionCount} вопр.</span><small className="task-owner">Автор: {assignment.ownerName}</small><span className="progress-row"><strong>{assignment.submitted}</strong><span>работ проверено</span><b>Посмотреть →</b></span></button><div className="deadline"><small>СРОК</small><strong>{formatDue(assignment.dueAt)}</strong></div><div className="task-actions"><button className="share-button" onClick={() => onShare(assignment)} aria-label={`Скопировать ссылку на задание «${assignment.title}»`}>Ссылка ↗</button><button className="status-button" onClick={() => onStatus(assignment)} aria-label={`${closed ? "Открыть" : "Закрыть"} задание «${assignment.title}»`}>{closed ? "Открыть" : "Закрыть"}</button><button className="delete-button" onClick={() => onDelete(assignment)} aria-label={`Удалить задание «${assignment.title}»`} title="Удалить навсегда"><span aria-hidden="true">⌫</span><span className="delete-label">Удалить</span></button></div></article>; }
 
 function EmptyTasks({ onCreate }: { onCreate: () => void }) { return <div className="empty-inline"><span>＋</span><div><strong>Создайте первое задание</strong><p>После сохранения появится настоящая ссылка для учеников.</p></div><button onClick={onCreate}>Начать</button></div>; }
 function Activity({ student, tone }: { student: Student; tone: string }) { const result = student.maxScore ? `${Math.round(student.score / student.maxScore * 100)}%` : "—"; return <div className="activity"><div className={`student ${tone}`}>{initials(student.name)}</div><div><strong>{student.name}</strong><p>{student.submissions} отправленных работ</p></div><span className="score good">{result}</span></div>; }
@@ -366,7 +425,7 @@ function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (pay
     catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось создать задание"); setBusy(false); }
   };
 
-  return <div className="modal-backdrop"><section className="modal create-modal import-modal"><header><div><span className="modal-step">НОВОЕ ЗАДАНИЕ</span><h2>{method === "pdf" ? "Загрузите задание и ключи" : "Что будем проверять?"}</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><form onSubmit={submit}>
+  return <div className="modal-backdrop"><section className="modal create-modal import-modal" role="dialog" aria-modal="true" aria-labelledby="create-task-title"><header><div><span className="modal-step">НОВОЕ ЗАДАНИЕ</span><h2 id="create-task-title">{method === "pdf" ? "Загрузите задание и ключи" : "Что будем проверять?"}</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><form onSubmit={submit}>
     <div className="creation-method" role="tablist" aria-label="Способ создания"><button type="button" role="tab" aria-selected={method === "pdf"} className={method === "pdf" ? "selected" : ""} onClick={() => { setMethod("pdf"); setMessage(""); }}>Из двух PDF</button><button type="button" role="tab" aria-selected={method === "manual"} className={method === "manual" ? "selected" : ""} onClick={() => { setMethod("manual"); setMessage(""); }}>Вручную</button></div>
     {method === "manual" && <div className="type-choice"><button type="button" className={type === "test" ? "selected" : ""} onClick={() => setType("test")}><span>ABC</span><strong>Тест</strong><small>Один вариант ответа</small></button><button type="button" className={type === "text" ? "selected" : ""} onClick={() => setType("text")}><span>Aa</span><strong>Своими словами</strong><small>Автоматическая оценка</small></button></div>}
     <div className="form-grid">

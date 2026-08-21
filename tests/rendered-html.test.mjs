@@ -65,7 +65,7 @@ test("includes shared workspace, universal PDF and student selection safeguards"
   ]);
   assert.doesNotMatch(assignmentRoute, /WHERE a\.teacher_id = \?/);
   assert.doesNotMatch(detailRoute, /WHERE id = \? AND teacher_id = \?/);
-  assert.match(studentUi, /selectedOptions\[question\.id\] === optionIndex/);
+  assert.match(studentUi, /selectedOptions\[currentQuestion\.id\] === optionIndex/);
   assert.match(studentUi, /Памятка перед тестом/);
   assert.match(pdfImport, /parseGenericPair/);
   assert.match(pdfImport, /повторяющихся вариантов удалено автоматически/);
