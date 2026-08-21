@@ -26,6 +26,8 @@ test("keeps teacher cards and large assignments usable on narrow mobile screens"
   assert.match(studentUi, /const currentQuestion = assignment\.questions\[currentQuestionIndex\]/);
   assert.match(studentUi, /className="student-navigation"/);
   assert.match(studentUi, /Отвечено \{answeredCount\}/);
+  assert.equal((studentUi.match(/className="student-field-title"/g) ?? []).length, 2);
+  assert.match(css, /\.student-field-title\{display:flex;[^}]*align-items:baseline;[^}]*justify-content:space-between/);
 });
 
 test("keeps the service worker registration and cache versions aligned", async () => {
