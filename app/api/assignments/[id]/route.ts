@@ -5,6 +5,35 @@ import { getTeacher } from "@/lib/auth";
 type Context = { params: Promise<{ id: string }> };
 type StatusBody = { status?: "active" | "closed" };
 type AssignmentRow = { id: string; status: string };
+type AssignmentDetailRow = {
+  id: string;
+  public_token: string;
+  title: string;
+  subject: string;
+  group_name: string;
+  due_at: number | null;
+  status: string;
+  created_at: number;
+};
+type QuestionRow = {
+  id: string;
+  sort_order: number;
+  type: "test" | "text";
+  prompt: string;
+  correct_answer: string;
+  options_json: string;
+  accepted_answers_json: string;
+  points: number;
+};
+
+function stringList(value: string) {
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 async function ownedAssignment(request: Request, id: string) {
   const teacher = await getTeacher(request);
@@ -14,6 +43,51 @@ async function ownedAssignment(request: Request, id: string) {
     .bind(id, teacher.id)
     .first<AssignmentRow>();
   return { teacher, assignment };
+}
+
+export async function GET(request: Request, context: Context) {
+  const { id } = await context.params;
+  const teacher = await getTeacher(request);
+  if (!teacher) return error("Требуется вход", 401);
+
+  const d1 = getD1();
+  const assignment = await d1.prepare(`
+    SELECT id, public_token, title, subject, group_name, due_at, status, created_at
+    FROM assignments
+    WHERE id = ? AND teacher_id = ?
+    LIMIT 1
+  `).bind(id, teacher.id).first<AssignmentDetailRow>();
+  if (!assignment) return error("Задание не найдено", 404);
+
+  const questions = await d1.prepare(`
+    SELECT id, sort_order, type, prompt, correct_answer, options_json, accepted_answers_json, points
+    FROM questions
+    WHERE assignment_id = ?
+    ORDER BY sort_order
+  `).bind(id).all<QuestionRow>();
+
+  return json({
+    assignment: {
+      id: assignment.id,
+      publicToken: assignment.public_token,
+      title: assignment.title,
+      subject: assignment.subject,
+      groupName: assignment.group_name,
+      dueAt: assignment.due_at,
+      status: assignment.status,
+      createdAt: assignment.created_at,
+      questions: questions.results.map(question => ({
+        id: question.id,
+        sortOrder: question.sort_order,
+        type: question.type,
+        prompt: question.prompt,
+        correctAnswer: question.correct_answer,
+        options: stringList(question.options_json),
+        acceptedAnswers: stringList(question.accepted_answers_json),
+        points: question.points,
+      })),
+    },
+  });
 }
 
 export async function PATCH(request: Request, context: Context) {
