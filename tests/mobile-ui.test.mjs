@@ -16,6 +16,8 @@ test("keeps teacher cards and large assignments usable on narrow mobile screens"
   assert.match(css, /\.task-actions button\{[^}]*min-height:44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
   assert.match(css, /overflow-wrap:anywhere/);
+  assert.match(css, /\.student-page\{display:flex;[^}]*justify-content:center/);
+  assert.match(css, /\.student-app\{width:100%;max-width:620px/);
   assert.doesNotMatch(css, /100vw/);
   assert.match(page, /<span className="task-name">\{assignment\.title\}<\/span>/);
   assert.match(page, /CloseAssignmentModal/);
