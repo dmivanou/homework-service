@@ -262,6 +262,123 @@ test("parses WEATHER ARTICLES and zero-article X answers", () => {
   assert.ok(result.questions[0].acceptedAnswers.includes("без артикля"));
 });
 
+test("universal parser aligns repeated numbers and handles dotted word-building hints", () => {
+  const result = __importPdfPairFromLinesForTest(
+    [
+      "NEUTRAL WORKSHEET",
+      "1. We travelled ... train and arrived safely.",
+      "2. The ... (CREATE) of the new service took a month.",
+      "SECOND SET",
+      "1. She waited ... the station until noon.",
+    ],
+    [
+      "NEUTRAL ANSWER SHEET",
+      "1. We travelled by train and arrived safely.",
+      line("2. The creation of the new service took a month.", { boldText: "creation" }),
+      "SECOND SET",
+      "1. She waited at the station until noon.",
+    ],
+    "unfamiliar-material.pdf",
+  );
+
+  assert.equal(result.format, "УНИВЕРСАЛЬНЫЙ PDF");
+  assert.equal(result.questions.length, 3);
+  assert.deepEqual(result.questions.map(question => question.correctAnswer), ["by", "creation", "at"]);
+  assert.match(result.questions[1].prompt, /Образуйте нужную форму/);
+});
+
+test("universal parser reads answers appended to unnumbered table rows", () => {
+  const result = __importPdfPairFromLinesForTest(
+    [
+      "DIALOGUE PRACTICE",
+      "Was the movie scary?",
+      "Would you like to open the window?",
+    ],
+    [
+      "DIALOGUE KEYS",
+      "Was the movie scary? Not at all.",
+      "Would you like to open the window? With pleasure.",
+    ],
+    "new-table-layout.pdf",
+  );
+
+  assert.equal(result.questions.length, 2);
+  assert.deepEqual(result.questions.map(question => question.correctAnswer), ["Not at all.", "With pleasure."]);
+});
+
+test("universal parser detects word-level spelling corrections in similar unnumbered texts", () => {
+  const practice = "A learner practiced every morning because the competetive swimming event required patience discipline courage focus and careful preparation before the important final race.";
+  const keys = "A learner practiced every morning because the competitive swimming event required patience discipline courage focus and careful preparation before the important final race.";
+  const result = __importPdfPairFromLinesForTest([practice], [keys], "spelling-story.pdf");
+
+  assert.equal(result.questions.length, 1);
+  assert.equal(result.questions[0].correctAnswer, "competitive");
+  assert.match(result.questions[0].prompt, /competetive/);
+});
+
+test("universal parser uses one bold word as the answer for an odd-word sentence", () => {
+  const sentence = "1. She only had one another goal in mind before the weekend.";
+  const result = __importPdfPairFromLinesForTest(
+    ["ODD WORDS", sentence],
+    ["ANSWER SHEET", line(sentence, { boldText: "another" })],
+    "odd-words.pdf",
+  );
+
+  assert.equal(result.questions.length, 1);
+  assert.equal(result.questions[0].correctAnswer, "another");
+  assert.match(result.questions[0].prompt, /выделенное в ключе/i);
+});
+
+test("universal parser treats a numbered line after a prompt as options, not extra questions", () => {
+  const optionRow = "1. hundreds 2. hundred 3. hundredth 4. hundreds of 5. hundred of";
+  const result = __importPdfPairFromLinesForTest(
+    [
+      "NEUTRAL PRACTICE",
+      "1. The hall welcomed five ______ visitors.",
+      optionRow,
+      "2. She arrived ______ than expected.",
+      "1. early 2. earlier 3. earliest 4. more early 5. the earlier",
+    ],
+    [
+      "NEUTRAL KEYS",
+      "1. The hall welcomed five ______ visitors.",
+      line(optionRow, { boldText: "hundred" }),
+      "2. She arrived ______ than expected.",
+      line("1. early 2. earlier 3. earliest 4. more early 5. the earlier", { boldText: "earlier" }),
+    ],
+    "unknown-numbered-layout.pdf",
+  );
+
+  assert.equal(result.questions.length, 2);
+  assert.deepEqual(result.questions.map(question => question.correctAnswer), ["hundred", "earlier"]);
+  assert.deepEqual(result.questions.map(question => question.options.length), [5, 5]);
+});
+
+test("universal parser reads numbered cloze passages with five-column option tables", () => {
+  const optionRow = (number, values, correct = -1) => line(`${number} ${values.join(" ")}`, {
+    runs: [run(String(number), 0), ...values.map((value, index) => run(value, 50 + index * 120, { bold: index === correct }))],
+    boldText: correct >= 0 ? values[correct] : "",
+  });
+  const practice = [
+    "MIXED LANGUAGE PRACTICE",
+    "1. Learners 1. … steadily when they 2. … useful feedback.",
+    optionRow(1, ["grow", "grew", "grown", "growing", "grows"]),
+    optionRow(2, ["receive", "receives", "received", "receiving", "reception"]),
+  ];
+  const keys = [
+    "MIXED LANGUAGE KEYS",
+    "1. Learners 1. … steadily when they 2. … useful feedback.",
+    optionRow(1, ["grow", "grew", "grown", "growing", "grows"], 0),
+    optionRow(2, ["receive", "receives", "received", "receiving", "reception"], 0),
+  ];
+  const result = __importPdfPairFromLinesForTest(practice, keys, "neutral-cloze.pdf");
+
+  assert.equal(result.questions.length, 2);
+  assert.deepEqual(result.questions.map(question => question.correctAnswer), ["grow", "receive"]);
+  assert.ok(result.questions.every(question => question.options.length === 5));
+  assert.match(result.questions[1].prompt, /пропуск 2/i);
+});
+
 test("parses WEATHER B7-B8 common words", () => {
   const result = __importPdfPairFromLinesForTest(
     ["THE WEATHER/ THE ENVIRONMENT. B7-B8", "1. She got ... in the rain. She ... the bus."],

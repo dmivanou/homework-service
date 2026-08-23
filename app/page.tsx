@@ -74,7 +74,7 @@ export default function Home() {
     };
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
-      navigator.serviceWorker.register("/sw.js?v=16", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => undefined);
+      navigator.serviceWorker.register("/sw.js?v=17", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => undefined);
     }
     api<{ user: User }>("/api/auth/me").then(data => { setUser(data.user); return loadData(); }).catch(() => undefined).finally(() => setAuthLoading(false));
     const onInstall = (event: Event) => { event.preventDefault(); setInstallEvent(event); };
