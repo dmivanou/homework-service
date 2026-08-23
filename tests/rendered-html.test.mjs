@@ -56,10 +56,11 @@ test("includes the durable D1 schema", async () => {
 });
 
 test("includes shared workspace, universal PDF and student selection safeguards", async () => {
-  const [assignmentRoute, detailRoute, studentUi, pdfImport, config] = await Promise.all([
+  const [assignmentRoute, detailRoute, studentUi, teacherUi, pdfImport, config] = await Promise.all([
     readFile(new URL("../app/api/assignments/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/assignments/[id]/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/components/StudentAssignment.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
     readFile(new URL("../lib/pdf-import.ts", import.meta.url), "utf8"),
     readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8"),
   ]);
@@ -67,6 +68,9 @@ test("includes shared workspace, universal PDF and student selection safeguards"
   assert.doesNotMatch(detailRoute, /WHERE id = \? AND teacher_id = \?/);
   assert.match(studentUi, /selectedOptions\[currentQuestion\.id\] === optionIndex/);
   assert.match(studentUi, /Памятка перед тестом/);
+  assert.match(teacherUi, /Ответ пропущен — укажите вручную/);
+  assert.match(teacherUi, /Выберите правильный вариант/);
+  assert.match(teacherUi, /disabled=\{!importedQuestionValid\(editingQuestion\)\}/);
   assert.match(pdfImport, /parseGenericPair/);
   assert.match(pdfImport, /повторяющихся вариантов удалено автоматически/);
   assert.match(config, /"binding": "MATERIALS"/);

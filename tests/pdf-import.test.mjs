@@ -138,20 +138,22 @@ test("fails closed when a recognized PREPOSITIONS DE pair is missing a section",
   );
 });
 
-test("fails closed when a PREPOSITIONS DE section has no unambiguous answers", () => {
+test("keeps PREPOSITIONS DE rows for manual review when a section has no marked answers", () => {
   const fixture = buildPrepositionsFixture();
   const keysWithoutUseOfEnglishMarks = fixture.keys.map(line => {
     if (typeof line === "string" || !/^\s*[1-4]\s+wrong-/.test(line.text)) return line;
     return line.text;
   });
 
-  assert.throws(
-    () => __importPdfPairFromLinesForTest(fixture.practice, keysWithoutUseOfEnglishMarks, "PREPOSITIONS DE.pdf"),
-    /PREPOSITIONS|не полностью|пяти разделов/i,
-  );
+  const result = __importPdfPairFromLinesForTest(fixture.practice, keysWithoutUseOfEnglishMarks, "PREPOSITIONS DE.pdf");
+
+  assert.equal(result.questions.length, 122);
+  assert.equal(sectionQuestions(result, 5).length, 16);
+  assert.equal(sectionQuestions(result, 5).filter(question => question.needsReview && !question.correctAnswer).length, 16);
+  assert.match((result.warnings ?? []).join(" "), /16.*ручн/i);
 });
 
-test("warns and skips an unmatched PREPOSITIONS DE item without corrupting other sections", () => {
+test("keeps an unmatched PREPOSITIONS DE item for review without corrupting other sections", () => {
   const fixture = buildPrepositionsFixture();
   const keys = fixture.keys.filter(line => {
     const text = typeof line === "string" ? line : line.text;
@@ -159,9 +161,10 @@ test("warns and skips an unmatched PREPOSITIONS DE item without corrupting other
   });
   const result = __importPdfPairFromLinesForTest(fixture.practice, keys, "PREPOSITIONS DE.pdf");
 
-  assert.equal(result.questions.length, 121);
-  assert.equal(sectionQuestions(result, 1).length, 24);
-  assert.match((result.warnings ?? []).join(" "), /1|пропущ|сопостав/i);
+  assert.equal(result.questions.length, 122);
+  assert.equal(sectionQuestions(result, 1).length, 25);
+  assert.equal(sectionQuestions(result, 1).filter(question => question.needsReview && !question.correctAnswer).length, 1);
+  assert.match((result.warnings ?? []).join(" "), /1.*ручн/i);
   assert.ok(result.questions.some(question => question.correctAnswer === "right-2-3"));
 });
 
@@ -254,6 +257,27 @@ test("keeps every existing specialized and generic PDF route reachable", () => {
   );
   assert.equal(generic.format, "УНИВЕРСАЛЬНЫЙ PDF");
   assert.equal(generic.questions[0].correctAnswer, "Alpha");
+});
+
+test("keeps unanswered questions in legacy specialized PDF routes", () => {
+  const articles = articlesFixture();
+  articles.keys[1] = "1. Synthetic ... sample 1.";
+  const articlesResult = __importPdfPairFromLinesForTest(articles.practice, articles.keys, "articles.pdf");
+  assert.equal(articlesResult.questions.length, 10);
+  assert.equal(articlesResult.questions[0].needsReview, true);
+
+  const a1a4 = a1A4Fixture();
+  a1a4.keys[3] = "A2: 1) first-2 2) second-2";
+  const a1a4Result = __importPdfPairFromLinesForTest(a1a4.practice, a1a4.keys, "a1-a4.pdf");
+  assert.equal(a1a4Result.questions.length, 4);
+  assert.equal(a1a4Result.questions[1].needsReview, true);
+
+  const questions = questionsFixture();
+  const missingIndex = questions.keys.findIndex(entry => typeof entry !== "string" && entry.boldText === "2) second tag");
+  questions.keys[missingIndex] = questions.keys[missingIndex].text;
+  const questionsResult = __importPdfPairFromLinesForTest(questions.practice, questions.keys, "questions.pdf");
+  assert.ok(questionsResult.questions.some(question => question.needsReview && !question.correctAnswer));
+  assert.match((questionsResult.warnings ?? []).join(" "), /ручн/i);
 });
 
 test("bulk-inserts imported questions within the Cloudflare Workers Free D1 query limit", async () => {

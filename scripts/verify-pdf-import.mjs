@@ -64,6 +64,10 @@ if (!files.length || files.length % 2) {
     const [practice, keys] = files.slice(index, index + 2);
     try {
       const [practiceLines, keyLines] = await Promise.all([extractLines(practice), extractLines(keys)]);
+      if (process.env.PDF_VERIFY_LINES) {
+        const serialize = lines => lines.map(({ text, boldText, page, y }) => ({ text, boldText, page, y: Math.round(y) }));
+        console.error(JSON.stringify({ practiceLines: serialize(practiceLines), keyLines: serialize(keyLines) }, null, 2));
+      }
       if (process.env.PDF_VERIFY_CARDS) {
         let card = 0;
         const ids = [];
