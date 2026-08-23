@@ -226,3 +226,61 @@ test("test grading preserves punctuation and answer order", () => {
     "incorrect",
   );
 });
+
+test("parses WEATHER ADJECTIVES inline slash options and bold keys", () => {
+  const result = __importPdfPairFromLinesForTest(
+    [
+      "THE WEATHER/ THE ENVIRONMENT - ADJECTIVES",
+      "1. Look at those clouds—it's possible/probable/likely/common to rain soon.",
+      "2. The heavy/ hard/strong/huge wind blew over our fence.",
+    ],
+    [
+      "THE WEATHER/ THE ENVIRONMENT - ADJECTIVES - KEYS",
+      line("1. Look at those clouds—it's possible/probable/likely/common to rain soon.", { boldText: "likely" }),
+      line("2. The heavy/ hard/strong/huge wind blew over our fence.", { boldText: "strong/" }),
+    ],
+    "THE WEATHER, THE ENVIRONMENT - ADJECTIVES.pdf",
+  );
+
+  assert.equal(result.format, "WEATHER ADJECTIVES");
+  assert.equal(result.questions.length, 2);
+  assert.deepEqual(result.questions[0].options, ["possible", "probable", "likely", "common"]);
+  assert.equal(result.questions[0].correctAnswer, "likely");
+  assert.equal(result.questions[1].correctAnswer, "strong");
+  assert.match(result.questions[0].prompt, /\[____\]/);
+});
+
+test("parses WEATHER ARTICLES and zero-article X answers", () => {
+  const result = __importPdfPairFromLinesForTest(
+    ["THE WEATHER/ THE ENVIRONMENT. ARTICLES", "1. We should take ... responsibility.", "2. She sat in ... sun."],
+    ["THE WEATHER/ THE ENVIRONMENT. ARTICLES - KEYS", line("1. We should take X responsibility.", { boldText: "X" }), line("2. She sat in the sun.", { boldText: "the" })],
+    "THE WEATHER, THE ENVIRONMENT - ARTICLES.pdf",
+  );
+
+  assert.equal(result.format, "WEATHER ARTICLES");
+  assert.deepEqual(result.questions.map(question => question.correctAnswer), ["X", "the"]);
+  assert.ok(result.questions[0].acceptedAnswers.includes("без артикля"));
+});
+
+test("parses WEATHER B7-B8 common words", () => {
+  const result = __importPdfPairFromLinesForTest(
+    ["THE WEATHER/ THE ENVIRONMENT. B7-B8", "1. She got ... in the rain. She ... the bus."],
+    ["THE WEATHER/ THE ENVIRONMENT. B7-B8 - KEYS", line("1. She got caught in the rain. She caught the bus.", { boldText: "caught caught" })],
+    "THE WEATHER, THE ENVIRONMENT - B7-B8.pdf",
+  );
+
+  assert.equal(result.format, "B7-B8 COMMON WORD");
+  assert.equal(result.questions.length, 1);
+  assert.equal(result.questions[0].correctAnswer, "caught");
+});
+
+test("parses every dotted blank in WEATHER PREPOSITIONS", () => {
+  const result = __importPdfPairFromLinesForTest(
+    ["THE WEATHER/ THE ENVIRONMENT. PREPOSITIONS", "1. Be careful ... the sun.", "2. What does WHO stand ...? It stands ... World Health Organization."],
+    ["THE WEATHER/ THE ENVIRONMENT. PREPOSITIONS - KEYS", line("1. Be careful in the sun.", { boldText: "in" }), line("2. What does WHO stand for? It stands for World Health Organization.", { boldText: "for for" })],
+    "THE WEATHER, THE ENVIRONMENT - PREPOSITIONS.pdf",
+  );
+
+  assert.equal(result.format, "WEATHER PREPOSITIONS");
+  assert.deepEqual(result.questions.map(question => question.correctAnswer), ["in", "for", "for"]);
+});

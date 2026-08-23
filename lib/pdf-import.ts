@@ -875,6 +875,38 @@ function parseCommonWordPair(practice: PdfDocument, keys: PdfDocument, filename:
   } satisfies PdfImportResult;
 }
 
+function parseInlineSlashOptionsPair(practice: PdfDocument, keys: PdfDocument, filename: string, format: string) {
+  const { source, answers } = pairedCardBlocks(practice, keys);
+  const questions: ImportedQuestion[] = [];
+  const failed: number[] = [];
+  for (const sourceBlock of source) {
+    const body = removeLeadingNumber(sourceBlock.text);
+    const parts = body.split(/\s*\/\s*/);
+    const first = parts[0] ?? "";
+    const last = parts.at(-1) ?? "";
+    const firstOption = first.match(/([\p{L}][\p{L}'’-]*)\s*$/u);
+    const lastOption = last.match(/^\s*([\p{L}][\p{L}'’-]*)/u);
+    if (parts.length < 2 || parts.length > 8 || !firstOption || !lastOption) { failed.push(sourceBlock.number); continue; }
+    const options = [firstOption[1], ...parts.slice(1, -1).map(clean), lastOption[1]];
+    if (options.some(option => !option || /\s/.test(option))) { failed.push(sourceBlock.number); continue; }
+    const answerBlock = answers.get(blockIdentity(sourceBlock));
+    const marked = answerBlock ? options.filter(option => boldContainsChoice(answerBlock.boldText, option)) : [];
+    if (marked.length !== 1) { failed.push(sourceBlock.number); continue; }
+    const prefix = first.slice(0, firstOption.index);
+    const suffix = last.slice((lastOption.index ?? 0) + lastOption[0].length);
+    questions.push({
+      type: "test",
+      prompt: `Задание ${sourceBlock.number} · Выберите подходящее слово.\n${clean(`${prefix}[____]${suffix}`)}`,
+      correctAnswer: marked[0], options, acceptedAnswers: [], points: 1,
+    });
+  }
+  if (!questions.length) throw new Error(`Не удалось определить варианты и выделенные ответы в ${format}.`);
+  return {
+    title: genericTitle(filename), format, questions, summary: `${questions.length} вопросов с выбором ответа распознано`,
+    warnings: failed.length ? [`${failed.length} вопросов пропущено: варианты или выделенный ответ не определены (задания ${failed.join(", ")}).`] : [],
+  } satisfies PdfImportResult;
+}
+
 type ColumnCardBlock = CardBlock & { column: number; columnTitle: string };
 
 function threeColumnCardBlocks(document: PdfDocument) {
@@ -1354,6 +1386,11 @@ function isPrepositionsDe(practice: PdfDocument, keys: PdfDocument) {
 
 function importPdfDocuments(practice: PdfDocument, keys: PdfDocument, filename: string) {
   const text = `${practice.text}\n${keys.text}`.toUpperCase();
+  const weatherEnvironment = /THE WEATHER\s*[/,]\s*THE ENVIRONMENT/.test(text);
+  if (weatherEnvironment && /\bADJECTIVES?\b/.test(text)) return sanitizeResult(parseInlineSlashOptionsPair(practice, keys, filename, "WEATHER ADJECTIVES"));
+  if (weatherEnvironment && /\bB7\s*-\s*B8\b/.test(text)) return sanitizeResult(parseCommonWordPair(practice, keys, filename));
+  if (weatherEnvironment && /\bPREPOSITIONS?\b/.test(text)) return sanitizeResult(parseSimpleDottedPair(practice, keys, filename, "WEATHER PREPOSITIONS"));
+  if (weatherEnvironment && /\bARTICLES?\b/.test(text)) return sanitizeResult(parseSimpleDottedPair(practice, keys, filename, "WEATHER ARTICLES"));
   if (/PREPOSITIONS\s+S(?:\s*-\s*KEYS)?\b/i.test(text)) return sanitizeResult(parsePrepositionsS(practice, keys));
   if (/ТЕСТ-АНАЛОГ\s+РТ/i.test(text)) return sanitizeResult(parseExamRt(practice, keys, filename));
   if (text.includes("PREPOSITIONS") && text.includes("ARTICLES") && text.includes("COLLOCATIONS") && text.includes("CARD 3")) {
