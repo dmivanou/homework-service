@@ -9,41 +9,50 @@ const clean = value => value.replace(/\s+/g, " ").trim();
 
 async function extractLines(filename) {
   const data = new Uint8Array(await readFile(filename));
-  const pdf = await pdfjs.getDocument({ data, useSystemFonts: true }).promise;
+  const loadingTask = pdfjs.getDocument({ data, useSystemFonts: true });
+  const pdf = await loadingTask.promise;
   const lines = [];
-  for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
-    const page = await pdf.getPage(pageNumber);
-    const content = await page.getTextContent();
-    await page.getOperatorList();
-    const buckets = [];
-    for (const raw of content.items) {
-      if (!("str" in raw) || !raw.str.trim()) continue;
-      const y = raw.transform[5];
-      let bucket = buckets.find(candidate => Math.abs(candidate.y - y) < 2.2);
-      if (!bucket) { bucket = { y, runs: [] }; buckets.push(bucket); }
-      let fontName = raw.fontName;
+  try {
+    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+      const page = await pdf.getPage(pageNumber);
       try {
-        const font = page.commonObjs.get(raw.fontName);
-        fontName += ` ${font?.name ?? ""} ${font?.fallbackName ?? ""}`;
-      } catch { /* Font metadata is optional. */ }
-      bucket.runs.push({ text: raw.str, x: raw.transform[4], width: raw.width, bold: /bold|semibold|demi/i.test(fontName) });
-    }
-    buckets.sort((a, b) => b.y - a.y);
-    for (const bucket of buckets) {
-      const runs = bucket.runs.sort((a, b) => a.x - b.x);
-      let text = "";
-      let boldText = "";
-      let previousEnd = 0;
-      for (const run of runs) {
-        const gap = text && run.x - previousEnd > 1.8 ? " " : "";
-        text += gap + run.text;
-        if (run.bold) boldText += `${boldText ? " " : ""}${run.text}`;
-        previousEnd = run.x + run.width;
+        const content = await page.getTextContent();
+        await page.getOperatorList();
+        const buckets = [];
+        for (const raw of content.items) {
+          if (!("str" in raw) || !raw.str.trim()) continue;
+          const y = raw.transform[5];
+          let bucket = buckets.find(candidate => Math.abs(candidate.y - y) < 2.2);
+          if (!bucket) { bucket = { y, runs: [] }; buckets.push(bucket); }
+          let fontName = raw.fontName;
+          try {
+            const font = page.commonObjs.get(raw.fontName);
+            fontName += ` ${font?.name ?? ""} ${font?.fallbackName ?? ""}`;
+          } catch { /* Font metadata is optional. */ }
+          bucket.runs.push({ text: raw.str, x: raw.transform[4], width: raw.width, bold: /bold|semibold|demi/i.test(fontName) });
+        }
+        buckets.sort((a, b) => b.y - a.y);
+        for (const bucket of buckets) {
+          const runs = bucket.runs.sort((a, b) => a.x - b.x);
+          let text = "";
+          let boldText = "";
+          let previousEnd = 0;
+          for (const run of runs) {
+            const gap = text && run.x - previousEnd > 1.8 ? " " : "";
+            text += gap + run.text;
+            if (run.bold) boldText += `${boldText ? " " : ""}${run.text}`;
+            previousEnd = run.x + run.width;
+          }
+          lines.push({ text: clean(text), boldText: clean(boldText), page: pageNumber, y: bucket.y, runs });
+        }
+      } finally {
+        page.cleanup();
       }
-      lines.push({ text: clean(text), boldText: clean(boldText), page: pageNumber, y: bucket.y, runs });
     }
+    return lines;
+  } finally {
+    await pdf.destroy().catch(() => undefined);
   }
-  return lines;
 }
 
 const files = process.argv.slice(2);

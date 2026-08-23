@@ -49,45 +49,56 @@ async function readPdf(file: File): Promise<PdfDocument> {
   if (typeof window !== "undefined" && !pdfjs.GlobalWorkerOptions.workerSrc) {
     pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
   }
-  const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), useSystemFonts: true }).promise;
+  const loadingTask = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), useSystemFonts: true });
+  let pdf: Awaited<typeof loadingTask.promise> | null = null;
   const lines: PdfLine[] = [];
-
-  for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
-    const page = await pdf.getPage(pageNumber);
-    const content = await page.getTextContent();
-    // Loading the operator list resolves the embedded font objects. The key
-    // PDFs encode correct answers as bold text, so the real font name matters.
-    await page.getOperatorList();
-    const buckets: Array<{ y: number; runs: PdfRun[] }> = [];
-    for (const raw of content.items) {
-      if (!("str" in raw) || !raw.str.trim()) continue;
-      const item = raw as typeof raw & { str: string; fontName: string; transform: number[]; width: number };
-      const y = item.transform[5];
-      let bucket = buckets.find(candidate => Math.abs(candidate.y - y) < 2.2);
-      if (!bucket) { bucket = { y, runs: [] }; buckets.push(bucket); }
-      let fontName = item.fontName;
+  try {
+    pdf = await loadingTask.promise;
+    const pageCount = pdf.numPages;
+    for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+      const page = await pdf.getPage(pageNumber);
       try {
-        const font = (page as unknown as { commonObjs: { get(name: string): { name?: string; fallbackName?: string } } }).commonObjs.get(item.fontName);
-        fontName += ` ${font?.name ?? ""} ${font?.fallbackName ?? ""}`;
-      } catch { /* The text item is still usable if font metadata is unavailable. */ }
-      bucket.runs.push({ text: item.str, x: item.transform[4], width: item.width, bold: /bold|semibold|demi/i.test(fontName) });
-    }
-    buckets.sort((a, b) => b.y - a.y);
-    for (const bucket of buckets) {
-      const runs = bucket.runs.sort((a, b) => a.x - b.x);
-      let text = "";
-      let boldText = "";
-      let previousEnd = 0;
-      for (const run of runs) {
-        const gap = text && run.x - previousEnd > 1.8 ? " " : "";
-        text += gap + run.text;
-        if (run.bold) boldText += (boldText ? " " : "") + run.text;
-        previousEnd = run.x + run.width;
+        const content = await page.getTextContent();
+        // Loading the operator list resolves the embedded font objects. The key
+        // PDFs encode correct answers as bold text, so the real font name matters.
+        await page.getOperatorList();
+        const buckets: Array<{ y: number; runs: PdfRun[] }> = [];
+        for (const raw of content.items) {
+          if (!("str" in raw) || !raw.str.trim()) continue;
+          const item = raw as typeof raw & { str: string; fontName: string; transform: number[]; width: number };
+          const y = item.transform[5];
+          let bucket = buckets.find(candidate => Math.abs(candidate.y - y) < 2.2);
+          if (!bucket) { bucket = { y, runs: [] }; buckets.push(bucket); }
+          let fontName = item.fontName;
+          try {
+            const font = (page as unknown as { commonObjs: { get(name: string): { name?: string; fallbackName?: string } } }).commonObjs.get(item.fontName);
+            fontName += ` ${font?.name ?? ""} ${font?.fallbackName ?? ""}`;
+          } catch { /* The text item is still usable if font metadata is unavailable. */ }
+          bucket.runs.push({ text: item.str, x: item.transform[4], width: item.width, bold: /bold|semibold|demi/i.test(fontName) });
+        }
+        buckets.sort((a, b) => b.y - a.y);
+        for (const bucket of buckets) {
+          const runs = bucket.runs.sort((a, b) => a.x - b.x);
+          let text = "";
+          let boldText = "";
+          let previousEnd = 0;
+          for (const run of runs) {
+            const gap = text && run.x - previousEnd > 1.8 ? " " : "";
+            text += gap + run.text;
+            if (run.bold) boldText += (boldText ? " " : "") + run.text;
+            previousEnd = run.x + run.width;
+          }
+          lines.push({ text: clean(text), boldText: clean(boldText), page: pageNumber, y: bucket.y, runs });
+        }
+      } finally {
+        page.cleanup();
       }
-      lines.push({ text: clean(text), boldText: clean(boldText), page: pageNumber, y: bucket.y, runs });
     }
+    return { text: lines.map(line => line.text).join("\n"), lines, pages: pageCount };
+  } finally {
+    if (pdf) await pdf.destroy().catch(() => undefined);
+    else await loadingTask.destroy().catch(() => undefined);
   }
-  return { text: lines.map(line => line.text).join("\n"), lines, pages: pdf.numPages };
 }
 
 function numberedBlocks(lines: PdfLine[], start = 0, end = lines.length, max = 999): Block[] {

@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { normalizeTestOption } from "@/lib/grading";
 import { importPdfPair, type ImportedQuestion } from "@/lib/pdf-import";
 import { MAX_MATERIAL_FILES, MAX_MATERIAL_SIZE, type MaterialInfo } from "@/lib/materials";
 import { pointsLabel } from "@/lib/questions";
@@ -408,8 +409,13 @@ function emptyPdfPair(): PdfPairDraft {
   return { id: crypto.randomUUID(), practiceFile: null, keysFile: null, questions: [], summary: "", warnings: [], error: "", phase: "idle", editingQuestionIndex: null };
 }
 
+function testOptionsValid(options: string[], correctAnswer: string) {
+  const normalized = options.map(normalizeTestOption);
+  return normalized.length >= 2 && normalized.every(Boolean) && new Set(normalized).size === normalized.length && normalized.includes(normalizeTestOption(correctAnswer));
+}
+
 function importedQuestionValid(item: ImportedQuestion) {
-  return Boolean(item.prompt.trim() && item.correctAnswer.trim() && (item.points === 1 || item.points === 2) && (item.type === "text" || (item.options.length >= 2 && item.options.every(Boolean) && item.options.includes(item.correctAnswer) && new Set(item.options.map(value => value.trim().toLocaleLowerCase("ru-RU"))).size === item.options.length)));
+  return Boolean(item.prompt.trim() && item.correctAnswer.trim() && (item.points === 1 || item.points === 2) && (item.type === "text" || testOptionsValid(item.options, item.correctAnswer)));
 }
 function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (payload: CreatePayload) => Promise<void> }) {
   const [method, setMethod] = useState<"pdf" | "manual">("pdf");
@@ -431,7 +437,7 @@ function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (pay
   const [importBusy, setImportBusy] = useState(false);
   const [message, setMessage] = useState("");
   const imported = pdfPairs.flatMap(pair => pair.questions);
-  const manualValid = question.trim() && correct.trim() && (type === "text" || (options.every(Boolean) && new Set(options.map(value => value.trim().toLocaleLowerCase("ru-RU"))).size === options.length));
+  const manualValid = question.trim() && correct.trim() && (type === "text" || testOptionsValid(options, correct));
   const pairsReady = pdfPairs.every(pair => pair.practiceFile && pair.keysFile && pair.phase === "ready" && pair.questions.length > 0);
   const importedValid = pairsReady && imported.length <= MAX_IMPORTED_QUESTIONS && imported.every(importedQuestionValid);
   const valid = Boolean(!importBusy && title.trim() && subject.trim() && groupName.trim() && (method === "pdf" ? importedValid : manualValid));
