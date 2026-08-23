@@ -338,6 +338,11 @@ test("keeps attempt and student-profile APIs protected and public payloads answe
   assert.match(studentUi, /required=\{assignment\.maxAttempts !== null\}/u);
   assert.match(teacherUi, /\/api\/students\/detail\?key=/u);
   assert.match(teacherUi, /StudentDetailModal/u);
+  assert.match(teacherUi, /onOpenAttempt/u);
+  assert.match(teacherUi, /focusedSubmissionId/u);
+  assert.match(teacherUi, /Открыть разбор попытки/u);
+  assert.match(teacherUi, /useState<"questions" \| "submissions">\(focusedSubmissionId \? "submissions" : "questions"\)/u);
+  assert.match(teacherUi, /useState<string \| null>\(focusedSubmissionId\)/u);
   assert.match(teacherUi, /Попытки и пересдачи/u);
 
   assert.match(migration, /CREATE TRIGGER `enforce_submission_attempt_limit`/u);
