@@ -1,9 +1,9 @@
-import { normalizeAnswer } from "@/lib/grading";
+import { normalizeTestOption } from "@/lib/grading";
 
 export function uniqueOptions(values: string[]) {
   const seen = new Set<string>();
   return values.filter(value => {
-    const key = normalizeAnswer(value);
+    const key = normalizeTestOption(value);
     if (!key || seen.has(key)) return false;
     seen.add(key);
     return true;

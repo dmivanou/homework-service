@@ -42,6 +42,7 @@ function loadPdfJs() {
 const clean = (value: string) => value.replace(/\s+/g, " ").trim();
 const plain = (value: string) => clean(value).replace(/[’‘]/g, "'").replace(/[–—]/g, "-");
 const comparable = (value: string) => plain(value).toLocaleLowerCase("en-US").replace(/[^\p{L}\p{N}]+/gu, "");
+const normalizeTestOption = (value: string) => value.normalize("NFKC").toLocaleLowerCase("ru-RU").replace(/ё/g, "е").replace(/[–—−]/g, "-").replace(/\s+/g, " ").trim();
 
 async function readPdf(file: File): Promise<PdfDocument> {
   const pdfjs = await loadPdfJs();
@@ -226,6 +227,59 @@ function markedFragmentNumber(block: Block | undefined) {
   return "";
 }
 
+function markedFragmentNumbers(block: Block | undefined) {
+  if (!block) return null;
+  const markers = new Set<string>();
+  const reconstructed = block.lines.map(line => {
+    let text = "";
+    let previousEnd = 0;
+    let spanStart = -1;
+    const spans: Array<{ start: number; end: number }> = [];
+    for (const run of line.runs) {
+      const gap = text && run.x - previousEnd > 1.8 ? " " : "";
+      if (run.bold && spanStart < 0) spanStart = text.length + gap.length;
+      if (!run.bold && spanStart >= 0) {
+        spans.push({ start: spanStart, end: text.length });
+        spanStart = -1;
+      }
+      text += gap + run.text;
+      previousEnd = run.x + run.width;
+    }
+    if (spanStart >= 0) spans.push({ start: spanStart, end: text.length });
+    return { text, spans };
+  });
+  const fullText = reconstructed.map(line => line.text).join(" ");
+  let lineOffset = 0;
+  let spanCount = 0;
+  let resolvedSpanCount = 0;
+  for (const line of reconstructed) {
+    for (const span of line.spans) {
+      spanCount++;
+      const markedText = line.text.slice(span.start, span.end);
+      const direct = [...markedText.matchAll(/\(([1-5])\)/g)].map(match => match[1]);
+      if (direct.length) {
+        direct.forEach(marker => markers.add(marker));
+        resolvedSpanCount++;
+        continue;
+      }
+      const next = fullText.slice(lineOffset + span.end).match(/\s*\(([1-5])\)/)?.[1];
+      if (next) {
+        markers.add(next);
+        resolvedSpanCount++;
+      }
+    }
+    lineOffset += line.text.length + 1;
+  }
+
+  if (spanCount && resolvedSpanCount !== spanCount) return null;
+  if (!spanCount) {
+    for (const match of block.boldText.matchAll(/\(([1-5])\)/g)) markers.add(match[1]);
+    const fallback = markedFragmentNumber(block);
+    if (fallback) markers.add(fallback);
+  }
+  return markers.size ? markers : null;
+}
+
 function parseQuestions(practice: PdfDocument, keys: PdfDocument): PdfImportResult {
   const p = {
     one: sectionIndex(practice.lines, /^1\.\s*Tag questions/i),
@@ -315,9 +369,12 @@ function parseQuestions(practice: PdfDocument, keys: PdfDocument): PdfImportResu
 const dottedBlankPattern = /(?<![\p{L}\p{N}])\.(?:\s*\.){2,}|…+/gu;
 
 function flexiblePdfFragment(value: string) {
-  return [...plain(value).replace(/\s+/g, "")]
-    .map(character => character.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("\\s*");
+  const tokens = plain(value).match(/[\p{L}\p{N}]+/gu) ?? [];
+  if (!tokens.length) return "[\\s\\p{P}\\p{S}]*";
+  const separator = "[\\s\\p{P}\\p{S}]*";
+  return separator + tokens
+    .map(token => token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join(separator) + separator;
 }
 
 function matchDottedAnswers(practice: string, keys: string) {
@@ -326,7 +383,7 @@ function matchDottedAnswers(practice: string, keys: string) {
   if (parts.length < 2) return [];
   const pattern = parts.map(flexiblePdfFragment).map((part, index) => index < parts.length - 1 ? `${part}\\s*(.*?)\\s*` : part).join("");
   const result = plain(keys).match(new RegExp(`^${pattern}$`, "iu"));
-  return result ? result.slice(1).map(value => clean(value)) : [];
+  return result ? result.slice(1).map(value => clean(value) || "X") : [];
 }
 
 function markDottedBlank(text: string, target = 0) {
@@ -441,13 +498,13 @@ type UseOfEnglishRow = { number: number; options: string[]; correctAnswer: strin
 type UseOfEnglishPassage = { number: number; lines: string[]; rows: UseOfEnglishRow[] };
 
 function parseUseOfEnglishOptionRow(line: PdfLine): UseOfEnglishRow | undefined {
-  const rowMatch = line.text.match(/^\s*([1-4])\s+(?!\.)(.+)/);
+  const rowMatch = line.text.match(/^\s*([1-8])\s+(?!\.)(.+)/);
   if (!rowMatch) return undefined;
   let optionGroups: Array<{ text: string; bold: boolean }> = [];
   if (line.runs.length > 1) {
     const runs = [...line.runs].sort((a, b) => a.x - b.x);
     const firstValue = clean(runs[0].text);
-    const valueRuns = /^([1-4])$/.test(firstValue) ? runs.slice(1) : runs;
+    const valueRuns = /^([1-8])$/.test(firstValue) ? runs.slice(1) : runs;
     for (const run of valueRuns) {
       const previous = optionGroups[optionGroups.length - 1] as ({ text: string; bold: boolean; end?: number } | undefined);
       const previousEnd = previous?.end ?? 0;
@@ -495,7 +552,7 @@ function parseUseOfEnglishPassages(document: PdfDocument, start: number) {
 }
 
 function markUseOfEnglishBlank(text: string, target: number) {
-  return text.replace(/([1-4])\s*\.\s*(?:\.(?:\s*\.){2,}|…+)/g, (value, number: string) => Number(number) === target ? "[____]" : "…");
+  return text.replace(/([1-8])\s*\.\s*(?:\.(?:\s*\.){2,}|…+)/g, (value, number: string) => Number(number) === target ? "[____]" : "…");
 }
 
 function prepositionsSections(document: PdfDocument) {
@@ -620,6 +677,529 @@ function parsePrepositionsDe(practice: PdfDocument, keys: PdfDocument): PdfImpor
   };
 }
 
+type CardBlock = Block & { card: number; order: number };
+
+function cardNumberedBlocks(document: PdfDocument) {
+  const blocks: CardBlock[] = [];
+  let card = 1;
+  for (const line of document.lines) {
+    if (/^©?kate\.n\.eng/i.test(line.text)) continue;
+    const cardMatch = line.text.match(/^\s*CARD\s+(\d{1,3})\b/i);
+    if (cardMatch) { card = Number(cardMatch[1]); continue; }
+    const itemMatch = line.text.match(/^\s*(\d{1,3})\.\s*(.+)/);
+    if (itemMatch) {
+      blocks.push({ card, number: Number(itemMatch[1]), order: blocks.length, text: line.text, boldText: line.boldText, lines: [line] });
+      continue;
+    }
+    const current = blocks.at(-1);
+    if (!current || /^(?:REVISION|PREPOSITIONS|ARTICLES|COLLOCATIONS|A7-A8\b)/i.test(line.text)) continue;
+    current.text = clean(`${current.text} ${line.text}`);
+    current.boldText = clean(`${current.boldText} ${line.boldText}`);
+    current.lines.push(line);
+  }
+  return blocks;
+}
+
+function blockIdentity(block: Pick<CardBlock, "card" | "number">) {
+  return `${block.card}:${block.number}`;
+}
+
+function pairedCardBlocks(practice: PdfDocument, keys: PdfDocument) {
+  const source = cardNumberedBlocks(practice);
+  const answers = new Map(cardNumberedBlocks(keys).map(block => [blockIdentity(block), block]));
+  return { source, answers };
+}
+
+function answerAlternatives(value: string) {
+  const answers = value.split(/\s*\/\s*/).map(clean).filter(Boolean);
+  return [...new Map(answers.map(answer => [comparable(answer), answer])).values()];
+}
+
+function zeroArticleVariant(value: string) {
+  return clean(value.replace(/(?:^|\s)X(?=\s|$)/gi, " "));
+}
+
+function parseRevisionMultipleChoice(practice: PdfDocument, keys: PdfDocument, filename: string) {
+  const { source, answers } = pairedCardBlocks(practice, keys);
+  const questions: ImportedQuestion[] = [];
+  let skipped = 0;
+  for (const sourceBlock of source) {
+    const body = removeLeadingNumber(sourceBlock.text);
+    const optionPattern = /([1-8])\)\s*/g;
+    const matches = [...body.matchAll(optionPattern)];
+    if (matches.length < 2) continue;
+    const options = matches.map((match, index) => clean(body.slice((match.index ?? 0) + match[0].length, matches[index + 1]?.index ?? body.length)));
+    const prompt = clean(body.slice(0, matches[0].index));
+    const answerBlock = answers.get(blockIdentity(sourceBlock));
+    const correct = answerBlock ? genericCorrectOption(
+      { number: String(sourceBlock.number), body, boldText: answerBlock.boldText, options: options.map((text, index) => ({ marker: String(index + 1), text })), prompt },
+      { number: String(sourceBlock.number), body: removeLeadingNumber(answerBlock.text), boldText: answerBlock.boldText, options: [], prompt },
+      undefined,
+    ) : undefined;
+    if (!correct) { skipped++; continue; }
+    questions.push({ type: "test", prompt: `Карточка ${sourceBlock.card} · вопрос ${sourceBlock.number}\n${prompt}`, correctAnswer: correct.text, options, acceptedAnswers: [], points: 1 });
+  }
+  if (!questions.length) throw new Error("Не удалось определить выделенные ответы в карточках REVISION.");
+  return {
+    title: genericTitle(filename), format: "REVISION CARDS", questions,
+    summary: `${questions.length} вопросов из ${new Set(source.map(block => block.card)).size} карточек`,
+    warnings: skipped ? [`${skipped} вопросов пропущено: в ключах не найден один выделенный вариант.`] : [],
+  } satisfies PdfImportResult;
+}
+
+function parseErrorFragmentCards(practice: PdfDocument, keys: PdfDocument, filename: string) {
+  const { source, answers } = pairedCardBlocks(practice, keys);
+  const questions: ImportedQuestion[] = [];
+  let skipped = 0;
+  const failed: string[] = [];
+  for (const sourceBlock of source) {
+    if (!(sourceBlock.text.match(/\([1-5]\)/g) ?? []).length) continue;
+    const markers = markedFragmentNumbers(answers.get(blockIdentity(sourceBlock)));
+    if (!markers || markers.size !== 1) { skipped++; failed.push(blockIdentity(sourceBlock)); continue; }
+    const marker = [...markers][0];
+    questions.push({
+      type: "test",
+      prompt: `Карточка ${sourceBlock.card} · Найдите ошибочный фрагмент.\n${removeLeadingNumber(sourceBlock.text)}`,
+      correctAnswer: marker,
+      options: ["1", "2", "3", "4", "5"],
+      acceptedAnswers: [], points: 1,
+    });
+  }
+  if (!questions.length) throw new Error("Не удалось определить ошибочные фрагменты A7-A8.");
+  return {
+    title: genericTitle(filename), format: "A7-A8 REVISION", questions,
+    summary: `${questions.length} вопросов из ${new Set(source.map(block => block.card)).size} карточек`,
+    warnings: skipped ? [`${skipped} предложений пропущено: выделенный фрагмент в ключах не определён (${failed.join(", ")}).`] : [],
+  } satisfies PdfImportResult;
+}
+
+function parseArticlesOdd(practice: PdfDocument, keys: PdfDocument, filename: string) {
+  const { source, answers } = pairedCardBlocks(practice, keys);
+  const questions: ImportedQuestion[] = [];
+  let skipped = 0;
+  for (const sourceBlock of source) {
+    const answerBlock = answers.get(blockIdentity(sourceBlock));
+    if (!answerBlock) { skipped++; continue; }
+    const original = removeLeadingNumber(sourceBlock.text);
+    const corrected = removeLeadingNumber(answerBlock.text);
+    const changed = comparable(original) !== comparable(corrected);
+    const marked = clean(answerBlock.boldText.replace(/^\d{1,3}\.\s*/, ""));
+    if (changed && !marked) { skipped++; continue; }
+    const acceptedAnswers = changed
+      ? [zeroArticleVariant(marked), marked.replace(/\bX\b/gi, "-")].filter(value => value && comparable(value) !== comparable(marked))
+      : ["верно", "правильно", "ошибки нет"];
+    questions.push({
+      type: "text",
+      prompt: `Карточка ${sourceBlock.card} · Исправьте фрагмент с артиклем. Если ошибки нет, введите OK.\n${original}`,
+      correctAnswer: changed ? marked : "OK",
+      options: [], acceptedAnswers, points: 1,
+    });
+  }
+  if (!questions.length) throw new Error("Не удалось сопоставить предложения ARTICLES ODD с ключами.");
+  return {
+    title: genericTitle(filename), format: "ARTICLES ODD", questions,
+    summary: `${questions.length} предложений из ${new Set(source.map(block => block.card)).size} карточек`,
+    warnings: skipped ? [`${skipped} предложений пропущено: исправление в ключах не определено.`] : [],
+  } satisfies PdfImportResult;
+}
+
+function dottedQuestionsFromBlocks(
+  source: CardBlock[], answers: Map<string, CardBlock>, promptPrefix: (block: CardBlock, blank: number) => string,
+) {
+  const questions: ImportedQuestion[] = [];
+  let skipped = 0;
+  const failed: string[] = [];
+  for (const sourceBlock of source) {
+    const blankCount = (sourceBlock.text.match(dottedBlankPattern) ?? []).length;
+    if (!blankCount) continue;
+    const answerBlock = answers.get(blockIdentity(sourceBlock));
+    const matches = answerBlock ? matchDottedAnswers(sourceBlock.text, answerBlock.text) : [];
+    if (matches.length !== blankCount || matches.some(answer => !answer)) { skipped += blankCount; failed.push(`${sourceBlock.card}:${sourceBlock.number}`); continue; }
+    matches.forEach((rawAnswer, index) => {
+      const alternatives = answerAlternatives(rawAnswer);
+      const correctAnswer = alternatives[0];
+      if (!correctAnswer) { skipped++; return; }
+      const acceptedAnswers = alternatives.slice(1);
+      if (/^X$/i.test(correctAnswer)) acceptedAnswers.push("-", "—", "без предлога", "без артикля", "ничего");
+      questions.push({
+        type: "text",
+        prompt: `${promptPrefix(sourceBlock, index)}\n${markDottedBlank(removeLeadingNumber(sourceBlock.text), index)}`,
+        correctAnswer, options: [], acceptedAnswers, points: 1,
+      });
+    });
+  }
+  return { questions, skipped, failed };
+}
+
+function parseSimpleDottedPair(practice: PdfDocument, keys: PdfDocument, filename: string, format: string) {
+  const { source, answers } = pairedCardBlocks(practice, keys);
+  const { questions, skipped, failed } = dottedQuestionsFromBlocks(source, answers, block => `Задание ${block.number} · заполните пропуск.`);
+  if (!questions.length) throw new Error(`Не удалось сопоставить пропуски с ответами в ${format}.`);
+  return {
+    title: genericTitle(filename), format, questions, summary: `${questions.length} пропусков распознано`,
+    warnings: skipped ? [`${skipped} пропусков пропущено: ответ не удалось определить однозначно (задания ${failed.join(", ")}).`] : [],
+  } satisfies PdfImportResult;
+}
+
+function parseCommonWordPair(practice: PdfDocument, keys: PdfDocument, filename: string) {
+  const { source, answers } = pairedCardBlocks(practice, keys);
+  const questions: ImportedQuestion[] = [];
+  let skipped = 0;
+  const failed: number[] = [];
+  for (const sourceBlock of source) {
+    const answerBlock = answers.get(blockIdentity(sourceBlock));
+    const matches = answerBlock ? matchDottedAnswers(sourceBlock.text, answerBlock.text) : [];
+    const normalized = [...new Map(matches.map(answer => [comparable(answer), answer])).values()];
+    if (matches.length < 2 || normalized.length !== 1) { skipped++; failed.push(sourceBlock.number); continue; }
+    questions.push({
+      type: "text",
+      prompt: `Задание ${sourceBlock.number} · Введите одно общее слово для двух предложений.\n${removeLeadingNumber(sourceBlock.text).replace(dottedBlankPattern, "[____]")}`,
+      correctAnswer: normalized[0], options: [], acceptedAnswers: [], points: 1,
+    });
+  }
+  if (!questions.length) throw new Error("Не удалось определить общие слова B7-B8.");
+  return {
+    title: genericTitle(filename), format: "B7-B8 COMMON WORD", questions, summary: `${questions.length} пар предложений распознано`,
+    warnings: skipped ? [`${skipped} пар пропущено: ответы в двух предложениях не совпали (задания ${failed.join(", ")}).`] : [],
+  } satisfies PdfImportResult;
+}
+
+type ColumnCardBlock = CardBlock & { column: number; columnTitle: string };
+
+function threeColumnCardBlocks(document: PdfDocument) {
+  const header = document.lines.find(line => /PREPOSITIONS/i.test(line.text) && /ARTICLES/i.test(line.text) && /COLLOCATIONS/i.test(line.text));
+  if (!header?.runs.length) return [];
+  const headerStarts = ["PREPOSITIONS", "ARTICLES", "COLLOCATIONS"].map(title => {
+    const run = header.runs.find(item => item.text.toUpperCase().includes(title));
+    return run?.x;
+  });
+  if (headerStarts.some(value => value === undefined)) return [];
+  const starts = headerStarts as number[];
+  const itemStarts: number[] = [];
+  for (const line of document.lines) {
+    for (const run of line.runs) {
+      if (!/^\s*\d{1,3}\.\s*/.test(run.text)) continue;
+      if (!itemStarts.some(value => Math.abs(value - run.x) < 18)) itemStarts.push(run.x);
+    }
+  }
+  itemStarts.sort((a, b) => a - b);
+  const boundaries = itemStarts.length >= 3 ? [itemStarts[1] - 10, itemStarts[2] - 10] : [starts[1] - 10, starts[2] - 10];
+  const titles = ["PREPOSITIONS", "ARTICLES", "COLLOCATIONS"];
+  const blocks: ColumnCardBlock[] = [];
+  let card = 0;
+  const current: Array<ColumnCardBlock | null> = [null, null, null];
+  for (const line of document.lines) {
+    const cardMatch = line.text.match(/^\s*CARD\s+(\d{1,3})\b/i);
+    if (cardMatch) { card = Number(cardMatch[1]); current.fill(null); continue; }
+    if (!card || /^©?kate\.n\.eng/i.test(line.text) || (/PREPOSITIONS/i.test(line.text) && /ARTICLES/i.test(line.text))) continue;
+    for (let column = 0; column < 3; column++) {
+      const runs = line.runs.filter(run => column === 0 ? run.x < boundaries[0] : column === 1 ? run.x >= boundaries[0] && run.x < boundaries[1] : run.x >= boundaries[1]);
+      if (!runs.length) continue;
+      const text = clean(runs.map(run => run.text).join(" "));
+      const boldText = clean(runs.filter(run => run.bold).map(run => run.text).join(" "));
+      const itemMatch = text.match(/^\s*(\d{1,3})\s*\.\s*(.+)/);
+      const pseudoLine: PdfLine = { ...line, text, boldText, runs };
+      if (itemMatch) {
+        const block: ColumnCardBlock = { card, column, columnTitle: titles[column], number: Number(itemMatch[1]), order: blocks.length, text, boldText, lines: [pseudoLine] };
+        blocks.push(block); current[column] = block;
+      } else if (current[column]) {
+        current[column]!.text = clean(`${current[column]!.text} ${text}`);
+        current[column]!.boldText = clean(`${current[column]!.boldText} ${boldText}`);
+        current[column]!.lines.push(pseudoLine);
+      }
+    }
+  }
+  return blocks;
+}
+
+function parseThreeColumnRevision(practice: PdfDocument, keys: PdfDocument, filename: string) {
+  const source = threeColumnCardBlocks(practice);
+  const answerBlocks = threeColumnCardBlocks(keys);
+  const identity = (block: ColumnCardBlock) => `${block.card}:${block.column}:${block.number}`;
+  const answers = new Map(answerBlocks.map(block => [identity(block), block]));
+  const questions: ImportedQuestion[] = [];
+  let skipped = 0;
+  const failed: string[] = [];
+  for (const sourceBlock of source) {
+    const blankCount = (sourceBlock.text.match(dottedBlankPattern) ?? []).length;
+    if (!blankCount) continue;
+    const answerBlock = answers.get(identity(sourceBlock));
+    let matches = answerBlock ? matchDottedAnswers(sourceBlock.text, answerBlock.text) : [];
+    if (matches.length !== blankCount && answerBlock) {
+      const uppercase = answerBlock.text.match(/\b(?:[A-Z]{1,}(?:\/[A-Z]+)*)\b/g)?.filter(value => value !== "I") ?? [];
+      if (uppercase.length === blankCount) matches = uppercase;
+    }
+    if (matches.length !== blankCount) { skipped += blankCount; failed.push(identity(sourceBlock)); continue; }
+    matches.forEach((rawAnswer, index) => {
+      const alternatives = answerAlternatives(rawAnswer);
+      if (!alternatives.length) { skipped++; return; }
+      questions.push({
+        type: "text",
+        prompt: `Карточка ${sourceBlock.card} · ${sourceBlock.columnTitle} · ${sourceBlock.number}\n${markDottedBlank(removeLeadingNumber(sourceBlock.text), index)}`,
+        correctAnswer: alternatives[0], options: [], acceptedAnswers: alternatives.slice(1), points: 1,
+      });
+    });
+  }
+  if (!questions.length) throw new Error("Не удалось прочитать трёхколоночные карточки REVISION.");
+  return {
+    title: genericTitle(filename), format: "REVISION 3-COLUMN", questions, summary: `${questions.length} пропусков распознано`,
+    warnings: skipped ? [`${skipped} пропусков пропущено: ключ не сопоставлен (${failed.join(", ")}).`] : [],
+  } satisfies PdfImportResult;
+}
+
+function prepositionsSSections(document: PdfDocument) {
+  return {
+    slash: sectionIndex(document.lines, /Choose the correct option/i),
+    conversation: sectionIndex(document.lines, /Read the conversation and find\s+14\s+mistakes/i),
+    cards: sectionIndex(document.lines, /B1\s*-\s*B3\s+Insert the right preposition/i),
+    building: sectionIndex(document.lines, /B19\s*-\s*B22\b/i),
+    common: sectionIndex(document.lines, /B7\s*-\s*B8\b/i),
+    use: sectionIndex(document.lines, /A9\s*-\s*A12\b/i),
+  };
+}
+
+function assertOrderedSections(sections: Record<string, number>, format: string) {
+  const entries = Object.entries(sections);
+  if (entries.some(([, index]) => index < 0) || entries.some(([, index], position) => position > 0 && index <= entries[position - 1][1])) {
+    throw new Error(`В ${format} не найдены все разделы в ожидаемом порядке.`);
+  }
+}
+
+function conversationCorrections(lines: PdfLine[], start: number, end: number) {
+  const corrections: Array<{ prompt: string; answer: string }> = [];
+  const pattern = /([\p{L}’'-]+)[!?.,]*\s*\(\s*([\p{L}’'-]+(?:\s+[\p{L}’'-]+)*)\s*\)/gu;
+  const conversation = clean(lines.slice(start + 1, end).map(line => line.text).join(" "));
+  for (const match of conversation.matchAll(pattern)) {
+    const matchIndex = match.index ?? 0;
+    const contextStart = Math.max(0, conversation.lastIndexOf(".", Math.max(0, matchIndex - 1)) + 1);
+    const nextStop = conversation.indexOf(".", matchIndex + match[0].length);
+    const contextEnd = nextStop < 0 ? conversation.length : nextStop + 1;
+    const context = clean(conversation.slice(contextStart, contextEnd).replace(/\s*\(\s*[\p{L}’'-]+(?:\s+[\p{L}’'-]+)*\s*\)/gu, ""));
+    corrections.push({ prompt: `Исправьте слово или выражение «${match[1]}».\n${context}`, answer: clean(match[2]) });
+  }
+  return corrections;
+}
+
+function markBlankByOccurrence(text: string, target: number) {
+  let occurrence = -1;
+  return text.replace(/([1-8])\s*\.\s*(?:\.(?:\s*\.){2,}|…+)/g, () => (++occurrence === target ? "[____]" : "…"));
+}
+
+function parsePrepositionsS(practice: PdfDocument, keys: PdfDocument) {
+  const p = prepositionsSSections(practice);
+  const k = prepositionsSSections(keys);
+  assertOrderedSections(p, "файле PREPOSITIONS S с заданиями");
+  assertOrderedSections(k, "файле PREPOSITIONS S с ключами");
+  const questions: ImportedQuestion[] = [];
+  const warnings: string[] = [];
+  const counts = { slash: 0, conversation: 0, cards: 0, building: 0, common: 0, use: 0 };
+
+  const slashPractice = blocksInSection(practice, p.slash, p.conversation, 40);
+  const slashKeys = blocksInSection(keys, k.slash, k.conversation, 40);
+  for (const source of slashPractice) {
+    const question = slashQuestion(source, slashKeys.find(block => block.number === source.number));
+    if (question) { questions.push({ ...question, prompt: question.prompt.replace("Раздел 1 · Choose the best option", "Раздел 1 · Choose the correct option") }); counts.slash++; }
+  }
+  if (counts.slash < slashPractice.length) warnings.push(`${slashPractice.length - counts.slash} slash-заданий пропущено: выделенные варианты неоднозначны.`);
+
+  const corrections = conversationCorrections(keys.lines, k.conversation, k.cards);
+  for (const correction of corrections) {
+    questions.push({ type: "text", prompt: `Раздел 2 · Исправьте ошибку в диалоге.\n${correction.prompt}`, correctAnswer: correction.answer, options: [], acceptedAnswers: [], points: 1 });
+    counts.conversation++;
+  }
+
+  const cardPractice = cardItems(practice, p.cards, p.building);
+  const cardKeys = cardItems(keys, k.cards, k.building);
+  for (const source of cardPractice) {
+    const answer = cardKeys.find(item => item.card === source.card && item.number === source.number);
+    const matches = answer ? matchDottedAnswers(source.text, answer.text) : [];
+    if (matches.length !== 1 || !matches[0]) continue;
+    const alternatives = answerAlternatives(matches[0]);
+    questions.push({
+      type: "text", prompt: `Раздел 3 · Карточка ${source.card}, предложение ${source.number}.\n${markDottedBlank(removeLeadingNumber(source.text))}`,
+      correctAnswer: alternatives[0], options: [], acceptedAnswers: alternatives.slice(1), points: 1,
+    });
+    counts.cards++;
+  }
+  if (counts.cards < cardPractice.length) warnings.push(`${cardPractice.length - counts.cards} карточек B1-B3 не сопоставлено с ключами.`);
+
+  const buildingPractice = blocksInSection(practice, p.building, p.common, 30);
+  const buildingKeys = blocksInSection(keys, k.building, k.common, 30);
+  for (const source of buildingPractice) {
+    const answer = buildingKeys.find(block => block.number === source.number);
+    const blankCount = (source.text.match(dottedBlankPattern) ?? []).length;
+    const matches = answer ? matchDottedAnswers(source.text, answer.text) : [];
+    if (matches.length !== blankCount) continue;
+    matches.forEach((rawAnswer, index) => {
+      const alternatives = answerAlternatives(rawAnswer);
+      if (!alternatives.length) return;
+      questions.push({
+        type: "text", prompt: `Раздел 4 · Word building · задание ${source.number}.\n${markDottedBlank(removeLeadingNumber(source.text), index)}`,
+        correctAnswer: alternatives[0], options: [], acceptedAnswers: alternatives.slice(1), points: 1,
+      });
+      counts.building++;
+    });
+  }
+  const expectedBuilding = buildingPractice.reduce((total, block) => total + (block.text.match(dottedBlankPattern) ?? []).length, 0);
+  if (counts.building < expectedBuilding) warnings.push(`${expectedBuilding - counts.building} пропусков Word building не сопоставлено с ключами.`);
+
+  const commonPractice = blocksInSection(practice, p.common, p.use, 20);
+  const commonKeys = blocksInSection(keys, k.common, k.use, 20);
+  for (const source of commonPractice) {
+    const answer = commonKeys.find(block => block.number === source.number);
+    const matches = answer ? matchDottedAnswers(source.text, answer.text) : [];
+    const normalized = [...new Map(matches.map(value => [comparable(value), value])).values()];
+    if (matches.length < 2 || normalized.length !== 1) continue;
+    questions.push({
+      type: "text", prompt: `Раздел 5 · B7-B8 · Введите общее слово.\n${removeLeadingNumber(source.text).replace(dottedBlankPattern, "[____]")}`,
+      correctAnswer: normalized[0], options: [], acceptedAnswers: [], points: 1,
+    });
+    counts.common++;
+  }
+  if (counts.common < commonPractice.length) warnings.push(`${commonPractice.length - counts.common} пар B7-B8 не сопоставлено с ключами.`);
+
+  const passages = parseUseOfEnglishPassages(keys, k.use);
+  for (const passage of passages) {
+    const text = clean(passage.lines.join(" "));
+    passage.rows.forEach((row, index) => {
+      if (!row.correctAnswer || row.options.length !== 5) return;
+      questions.push({
+        type: "test", prompt: `Раздел 6 · A9-A12 · Текст ${passage.number}, пропуск ${index + 1}.\n${markBlankByOccurrence(text, index)}`,
+        correctAnswer: row.correctAnswer, options: row.options, acceptedAnswers: [], points: 1,
+      });
+      counts.use++;
+    });
+  }
+
+  if (Object.values(counts).some(count => count === 0)) throw new Error("PREPOSITIONS S распознан не полностью: один из разделов не содержит надёжно определяемых ответов.");
+  return {
+    title: "Prepositions S", format: "PREPOSITIONS S", questions,
+    summary: `${questions.length} заданий: ${counts.slash} slash, ${counts.conversation} исправлений, ${counts.cards} карточек, ${counts.building} Word building, ${counts.common} B7-B8, ${counts.use} A9-A12`,
+    warnings,
+  } satisfies PdfImportResult;
+}
+
+type ExamBlock = { label: string; section: "A" | "B"; number: number; text: string; boldText: string; lines: PdfLine[]; start: number };
+
+function normalizeExamLetter(value: string): "A" | "B" {
+  return /[BВ]/i.test(value) ? "B" : "A";
+}
+
+function examBlockStart(value: string) {
+  return value.match(/^\s*([AАBВ])\s*(\d{1,2})\s*\.\s*(.*)/i);
+}
+
+function examBlocks(document: PdfDocument) {
+  const blocks: ExamBlock[] = [];
+  for (let index = 0; index < document.lines.length; index++) {
+    const line = document.lines[index];
+    const match = examBlockStart(line.text);
+    if (match) {
+      const section = normalizeExamLetter(match[1]);
+      const number = Number(match[2]);
+      const text = clean(match[3]);
+      blocks.push({ label: `${section}${number}`, section, number, text, boldText: line.boldText, lines: [{ ...line, text }], start: index });
+    } else if (blocks.length) {
+      const current = blocks.at(-1)!;
+      current.text = clean(`${current.text} ${line.text}`);
+      current.boldText = clean(`${current.boldText} ${line.boldText}`);
+      current.lines.push(line);
+    }
+  }
+  return blocks;
+}
+
+function optionsFromBody(body: string) {
+  const pattern = /(?:^|\s)([1-8])[).]\s*/g;
+  const matches = [...body.matchAll(pattern)];
+  if (matches.length < 2 || matches.length > 8) return { prompt: body, options: [] as GenericOption[] };
+  const options = matches.map((match, index) => ({
+    marker: match[1],
+    text: clean(body.slice((match.index ?? 0) + match[0].length, matches[index + 1]?.index ?? body.length)),
+  })).filter(option => option.text);
+  return { prompt: clean(body.slice(0, matches[0].index)), options };
+}
+
+function examSharedContext(document: PdfDocument, label: string, startPattern: RegExp) {
+  const end = document.lines.findIndex(line => examBlockStart(line.text)?.[0] && `${normalizeExamLetter(examBlockStart(line.text)![1])}${Number(examBlockStart(line.text)![2])}` === label);
+  if (end < 0) return "";
+  let start = -1;
+  for (let index = end - 1; index >= 0; index--) {
+    if (startPattern.test(document.lines[index].text)) { start = index; break; }
+  }
+  return start < 0 ? "" : clean(document.lines.slice(start + 1, end).map(line => line.text).join(" "));
+}
+
+function parseExamRt(practice: PdfDocument, keys: PdfDocument, filename: string) {
+  const source = examBlocks(practice);
+  const answers = new Map(examBlocks(keys).map(block => [block.label, block]));
+  const questions: ImportedQuestion[] = [];
+  const warnings: string[] = [];
+  const contextA1 = examSharedContext(practice, "A1", /Прочитайте текст.*Выберите/i);
+  const contextA9 = examSharedContext(practice, "A9", /Прочитайте текст.*Выберите/i);
+  const contextA15 = examSharedContext(practice, "A15", /^NOTTING HILL CARNIVAL/i);
+
+  for (const block of source.filter(item => item.section === "A" && item.number <= 18)) {
+    const answerBlock = answers.get(block.label);
+    if (!answerBlock) continue;
+    if (block.number === 7 || block.number === 8) {
+      const marker = markedFragmentNumber({ number: block.number, text: answerBlock.text, boldText: answerBlock.boldText, lines: answerBlock.lines });
+      if (!marker) continue;
+      questions.push({ type: "test", prompt: `${block.label} · Найдите ошибочный фрагмент.\n${block.text}`, correctAnswer: marker, options: ["1", "2", "3", "4", "5"], acceptedAnswers: [], points: 1 });
+      continue;
+    }
+    const parsed = optionsFromBody(block.text);
+    if (parsed.options.length < 2) continue;
+    const genericBlock: GenericQuestionBlock = { number: String(block.number), body: block.text, boldText: answerBlock.boldText, options: parsed.options, prompt: parsed.prompt };
+    const correct = genericCorrectOption(genericBlock, { ...genericBlock, body: answerBlock.text, boldText: answerBlock.boldText }, undefined);
+    if (!correct) continue;
+    const shared = block.number <= 4 ? contextA1 : block.number >= 9 && block.number <= 12 ? contextA9 : block.number >= 15 ? contextA15 : "";
+    const prompt = [parsed.prompt || `Выберите правильный вариант для ${block.label}.`, shared].filter(Boolean).join("\n");
+    questions.push({ type: "test", prompt: `${block.label} · ${prompt}`, correctAnswer: correct.text, options: parsed.options.map(option => option.text), acceptedAnswers: [], points: 1 });
+  }
+
+  for (const block of source.filter(item => item.section === "B" && item.number >= 1 && item.number <= 6)) {
+    const answerBlock = answers.get(block.label);
+    const matches = answerBlock ? matchDottedAnswers(block.text, answerBlock.text) : [];
+    if (matches.length !== 1 || !matches[0]) continue;
+    const alternatives = answerAlternatives(matches[0]);
+    questions.push({ type: "text", prompt: `${block.label} · Заполните пропуск.\n${markDottedBlank(block.text)}`, correctAnswer: alternatives[0], options: [], acceptedAnswers: alternatives.slice(1), points: 1 });
+  }
+
+  for (const block of source.filter(item => item.section === "B" && (item.number === 7 || item.number === 8))) {
+    const answerBlock = answers.get(block.label);
+    const matches = answerBlock ? matchDottedAnswers(block.text, answerBlock.text) : [];
+    const normalized = [...new Map(matches.map(value => [comparable(value), value])).values()];
+    if (matches.length < 2 || normalized.length !== 1) continue;
+    questions.push({ type: "text", prompt: `${block.label} · Введите одно общее слово.\n${block.text.replace(dottedBlankPattern, "[____]")}`, correctAnswer: normalized[0], options: [], acceptedAnswers: [], points: 1 });
+  }
+
+  for (const block of source.filter(item => item.section === "B" && item.number >= 9 && item.number <= 18)) {
+    const answerBlock = answers.get(block.label);
+    const marked = clean(answerBlock?.lines[0]?.boldText.replace(new RegExp(`^[BВ]\\s*${block.number}\\s*\\.?`, "i"), "") ?? "");
+    if (!marked) continue;
+    questions.push({ type: "text", prompt: `${block.label} · Выпишите одно лишнее слово.\n${block.text}`, correctAnswer: marked, options: [], acceptedAnswers: [], points: 1 });
+  }
+
+  const wordBuildingText = plain(keys.text);
+  const wordBuildingPrompt = clean(practice.text.slice(Math.max(0, practice.text.search(/Nowadays museums/i))));
+  for (let number = 19; number <= 22; number++) {
+    const pattern = new RegExp(`\\(\\s*[BВ]\\s*${number}\\s*\\)\\s*\\(\\s*[^)]+\\)\\s*([\\p{L}/-]+)`, "iu");
+    const rawAnswer = wordBuildingText.match(pattern)?.[1] ?? "";
+    const alternatives = answerAlternatives(rawAnswer);
+    if (!alternatives.length) continue;
+    questions.push({
+      type: "text", prompt: `B${number} · Образуйте однокоренное слово.\n${wordBuildingPrompt.replace(new RegExp(`(\\(\\s*[BВ]\\s*${number}\\s*\\))\\s*(?:\\.\\s*){3,}`, "iu"), "$1 [____]")}`,
+      correctAnswer: alternatives[0], options: [], acceptedAnswers: alternatives.slice(1), points: 1,
+    });
+  }
+
+  const expected = 40;
+  if (!questions.length) throw new Error("Не удалось сопоставить задания теста-аналога РТ с ключами.");
+  if (questions.length < expected) warnings.push(`${expected - questions.length} заданий РТ пропущено: ключ не удалось определить однозначно.`);
+  return { title: genericTitle(filename), format: "ТЕСТ-АНАЛОГ РТ", questions, summary: `${questions.length} из ${expected} заданий распознано`, warnings } satisfies PdfImportResult;
+}
+
 type GenericOption = { marker: string; text: string };
 type GenericQuestionBlock = { number: string; body: string; boldText: string; options: GenericOption[]; prompt: string };
 
@@ -682,7 +1262,11 @@ function genericCorrectOption(block: GenericQuestionBlock, keyBlock: GenericQues
   }
   const bold = comparable(keyBlock.boldText);
   if (!bold) return undefined;
-  const matches = block.options.filter(option => bold.includes(comparable(`${option.marker}) ${option.text}`)) || bold.includes(comparable(option.text)));
+  const markedMatches = block.options.filter(option => bold.includes(comparable(`${option.marker}) ${option.text}`)));
+  if (markedMatches.length === 1) return markedMatches[0];
+  if (markedMatches.length > 1) return undefined;
+  const exactBold = clean(keyBlock.boldText.replace(/^\s*[AАBВ]?\s*\d{1,3}\s*[.):]?\s*/i, ""));
+  const matches = block.options.filter(option => normalizeTestOption(option.text) === normalizeTestOption(exactBold));
   return matches.length === 1 ? matches[0] : undefined;
 }
 
@@ -692,12 +1276,31 @@ function genericTitle(filename: string) {
 
 function parseGenericPair(practice: PdfDocument, keys: PdfDocument, filename: string): PdfImportResult {
   const sourceBlocks = genericQuestionBlocks(practice);
-  const keyBlocks = new Map(genericQuestionBlocks(keys).map(block => [block.number, block]));
+  const keyBlockList = genericQuestionBlocks(keys);
+  const occurrenceKey = (number: string, occurrence: number) => `${String(Number(number))}:${occurrence}`;
+  const indexedKeys = new Map<string, GenericQuestionBlock>();
+  const keyOccurrences = new Map<string, number>();
+  for (const block of keyBlockList) {
+    const normalizedNumber = String(Number(block.number));
+    const occurrence = (keyOccurrences.get(normalizedNumber) ?? 0) + 1;
+    keyOccurrences.set(normalizedNumber, occurrence);
+    indexedKeys.set(occurrenceKey(normalizedNumber, occurrence), block);
+  }
   const compactAnswers = genericAnswerMap(keys);
+  const sourceNumberCounts = new Map<string, number>();
+  for (const block of sourceBlocks) {
+    const normalizedNumber = String(Number(block.number));
+    sourceNumberCounts.set(normalizedNumber, (sourceNumberCounts.get(normalizedNumber) ?? 0) + 1);
+  }
+  const sourceOccurrences = new Map<string, number>();
   const questions: ImportedQuestion[] = [];
   let skipped = 0;
   for (const block of sourceBlocks) {
-    const correct = genericCorrectOption(block, keyBlocks.get(block.number), compactAnswers.get(String(Number(block.number))));
+    const normalizedNumber = String(Number(block.number));
+    const occurrence = (sourceOccurrences.get(normalizedNumber) ?? 0) + 1;
+    sourceOccurrences.set(normalizedNumber, occurrence);
+    const compactAnswer = sourceNumberCounts.get(normalizedNumber) === 1 ? compactAnswers.get(normalizedNumber) : undefined;
+    const correct = genericCorrectOption(block, indexedKeys.get(occurrenceKey(normalizedNumber, occurrence)), compactAnswer);
     if (!correct) { skipped++; continue; }
     questions.push({ type: "test", prompt: block.prompt, correctAnswer: correct.text, options: block.options.map(option => option.text), acceptedAnswers: [], points: 1 });
   }
@@ -712,17 +1315,18 @@ function sanitizeResult(result: PdfImportResult): PdfImportResult {
     if (question.type !== "test") return question;
     const seen = new Set<string>();
     const options = question.options.filter(option => {
-      const key = comparable(option);
+      const key = normalizeTestOption(option);
       if (!key || seen.has(key)) { removedDuplicates++; return false; }
       seen.add(key); return true;
     });
-    const correctAnswer = options.find(option => comparable(option) === comparable(question.correctAnswer)) ?? question.correctAnswer;
+    const correctAnswer = options.find(option => normalizeTestOption(option) === normalizeTestOption(question.correctAnswer)) ?? question.correctAnswer;
     return { ...question, options, correctAnswer };
-  }).filter(question => question.type === "text" || (question.options.length >= 2 && question.options.some(option => comparable(option) === comparable(question.correctAnswer))));
+  }).filter(question => question.type === "text" || (question.options.length >= 2 && question.options.some(option => normalizeTestOption(option) === normalizeTestOption(question.correctAnswer))));
   const warnings = [...(result.warnings ?? [])];
   if (removedDuplicates) warnings.push(`${removedDuplicates} повторяющихся вариантов удалено автоматически.`);
   if (!questions.length) throw new Error("После проверки распознанных данных не осталось корректных вопросов.");
-  return { ...result, questions, warnings };
+  const summary = result.summary.replace(/^\d+(?=\s+(?:вопрос|задан|предлож|пропуск))/i, String(questions.length));
+  return { ...result, questions, summary, warnings };
 }
 
 function isPrepositionsDe(practice: PdfDocument, keys: PdfDocument) {
@@ -738,8 +1342,19 @@ function isPrepositionsDe(practice: PdfDocument, keys: PdfDocument) {
 }
 
 function importPdfDocuments(practice: PdfDocument, keys: PdfDocument, filename: string) {
-  if (isPrepositionsDe(practice, keys)) return sanitizeResult(parsePrepositionsDe(practice, keys));
   const text = `${practice.text}\n${keys.text}`.toUpperCase();
+  if (/PREPOSITIONS\s+S(?:\s*-\s*KEYS)?\b/i.test(text)) return sanitizeResult(parsePrepositionsS(practice, keys));
+  if (/ТЕСТ-АНАЛОГ\s+РТ/i.test(text)) return sanitizeResult(parseExamRt(practice, keys, filename));
+  if (text.includes("PREPOSITIONS") && text.includes("ARTICLES") && text.includes("COLLOCATIONS") && text.includes("CARD 3")) {
+    return sanitizeResult(parseThreeColumnRevision(practice, keys, filename));
+  }
+  if (text.includes("SOME SENTENCES CONTAIN A MISTAKE") && text.includes("ARTICLE")) return sanitizeResult(parseArticlesOdd(practice, keys, filename));
+  if (text.includes("A7-A8 REVISION") || text.includes("А7-А8 REVISION")) return sanitizeResult(parseErrorFragmentCards(practice, keys, filename));
+  if (text.includes("REVISION CARDS (A5-A6)") || text.includes("A5-A6 REVISION")) return sanitizeResult(parseRevisionMultipleChoice(practice, keys, filename));
+  if (/TRAVELLING\.\s*B7\s*-\s*B8/i.test(text)) return sanitizeResult(parseCommonWordPair(practice, keys, filename));
+  if (/TRAVELLING\.\s*PREPOSITIONS/i.test(text)) return sanitizeResult(parseSimpleDottedPair(practice, keys, filename, "TRAVELLING PREPOSITIONS"));
+  if (/TRAVELLING\.\s*ARTICLES/i.test(text)) return sanitizeResult(parseSimpleDottedPair(practice, keys, filename, "TRAVELLING ARTICLES"));
+  if (isPrepositionsDe(practice, keys)) return sanitizeResult(parsePrepositionsDe(practice, keys));
   try {
     if (text.includes("ARTICLES WITH NAMES")) return sanitizeResult(parseArticles(practice, keys));
     if (text.includes("A1-A4 REVISION") || text.includes("А1-А4 REVISION")) return sanitizeResult(parseA1A4(keys));
@@ -753,17 +1368,17 @@ function importPdfDocuments(practice: PdfDocument, keys: PdfDocument, filename: 
 }
 
 export function __importPdfPairFromLinesForTest(
-  practiceLines: Array<string | { text: string; boldText?: string }>,
-  keyLines: Array<string | { text: string; boldText?: string }>,
+  practiceLines: Array<string | { text: string; boldText?: string; page?: number; y?: number; runs?: PdfRun[] }>,
+  keyLines: Array<string | { text: string; boldText?: string; page?: number; y?: number; runs?: PdfRun[] }>,
   filename = "practice.pdf",
 ) {
   const createDocument = (source: Array<string | { text: string; boldText?: string }>): PdfDocument => {
     const lines = source.map((entry, index): PdfLine => ({
       text: clean(typeof entry === "string" ? entry : entry.text),
       boldText: clean(typeof entry === "string" ? "" : (entry.boldText ?? "")),
-      page: 1,
-      y: source.length - index,
-      runs: [],
+      page: typeof entry === "string" ? 1 : (entry.page ?? 1),
+      y: typeof entry === "string" ? source.length - index : (entry.y ?? source.length - index),
+      runs: typeof entry === "string" ? [] : (entry.runs ?? []),
     }));
     return { text: lines.map(line => line.text).join("\n"), lines, pages: 1 };
   };

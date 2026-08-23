@@ -4,6 +4,10 @@ export function normalizeAnswer(value: string) {
   return value.normalize("NFKC").toLocaleLowerCase("ru-RU").replace(/ё/g, "е").replace(/[\p{P}\p{S}\s]+/gu, "");
 }
 
+export function normalizeTestOption(value: string) {
+  return value.normalize("NFKC").toLocaleLowerCase("ru-RU").replace(/ё/g, "е").replace(/[–—−]/g, "-").replace(/\s+/g, " ").trim();
+}
+
 function words(value: string) {
   return value.normalize("NFKC").toLocaleLowerCase("ru-RU").replace(/ё/g, "е").match(/[\p{L}\p{N}]+/gu) ?? [];
 }
@@ -31,7 +35,8 @@ function hasNegation(value: string) {
 
 export function gradeAnswer(input: GradeInput) {
   const candidates = [input.correctAnswer, ...(input.acceptedAnswers ?? [])].filter(Boolean);
-  const exact = candidates.some(candidate => normalizeAnswer(candidate) === normalizeAnswer(input.answer));
+  const normalize = input.type === "test" ? normalizeTestOption : normalizeAnswer;
+  const exact = candidates.some(candidate => normalize(candidate) === normalize(input.answer));
   if (exact) return { status: "correct" as const, score: input.points, confidence: 100, feedback: "Ответ совпадает с эталоном." };
   if (input.type === "test") return { status: "incorrect" as const, score: 0, confidence: 100, feedback: "Выбран другой вариант." };
   const comparable = candidates.filter(candidate => hasNegation(candidate) === hasNegation(input.answer));

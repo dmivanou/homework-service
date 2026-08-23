@@ -73,7 +73,7 @@ export default function Home() {
     };
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
-      navigator.serviceWorker.register("/sw.js?v=14", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => undefined);
+      navigator.serviceWorker.register("/sw.js?v=15", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => undefined);
     }
     api<{ user: User }>("/api/auth/me").then(data => { setUser(data.user); return loadData(); }).catch(() => undefined).finally(() => setAuthLoading(false));
     const onInstall = (event: Event) => { event.preventDefault(); setInstallEvent(event); };
@@ -388,6 +388,29 @@ function StudentTrendChart({ items }: { items: StudentDetail["trend"] }) {
 }
 
 type CreatePayload = { title: string; subject: string; groupName: string; instructionsText: string; dueAt: string | null; maxAttempts: number | null; questions: ImportedQuestion[]; materialFiles: File[] };
+type PdfPairPhase = "idle" | "recognizing" | "ready" | "error";
+type PdfPairDraft = {
+  id: string;
+  practiceFile: File | null;
+  keysFile: File | null;
+  questions: ImportedQuestion[];
+  summary: string;
+  warnings: string[];
+  error: string;
+  phase: PdfPairPhase;
+  editingQuestionIndex: number | null;
+};
+
+const MAX_PDF_PAIRS = 5;
+const MAX_IMPORTED_QUESTIONS = 1000;
+
+function emptyPdfPair(): PdfPairDraft {
+  return { id: crypto.randomUUID(), practiceFile: null, keysFile: null, questions: [], summary: "", warnings: [], error: "", phase: "idle", editingQuestionIndex: null };
+}
+
+function importedQuestionValid(item: ImportedQuestion) {
+  return Boolean(item.prompt.trim() && item.correctAnswer.trim() && (item.points === 1 || item.points === 2) && (item.type === "text" || (item.options.length >= 2 && item.options.every(Boolean) && item.options.includes(item.correctAnswer) && new Set(item.options.map(value => value.trim().toLocaleLowerCase("ru-RU"))).size === item.options.length)));
+}
 function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (payload: CreatePayload) => Promise<void> }) {
   const [method, setMethod] = useState<"pdf" | "manual">("pdf");
   const [type, setType] = useState<"test" | "text">("test");
@@ -403,21 +426,28 @@ function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (pay
   const [maxAttempts, setMaxAttempts] = useState<number | null>(null);
   const [instructionsText, setInstructionsText] = useState("");
   const [materialFiles, setMaterialFiles] = useState<File[]>([]);
-  const [practiceFile, setPracticeFile] = useState<File | null>(null);
-  const [keysFile, setKeysFile] = useState<File | null>(null);
-  const [imported, setImported] = useState<ImportedQuestion[]>([]);
-  const [editingQuestionIndex, setEditingQuestionIndex] = useState<number | null>(null);
-  const [importSummary, setImportSummary] = useState("");
-  const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  const [pdfPairs, setPdfPairs] = useState<PdfPairDraft[]>(() => [emptyPdfPair()]);
   const [busy, setBusy] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const imported = pdfPairs.flatMap(pair => pair.questions);
   const manualValid = question.trim() && correct.trim() && (type === "text" || (options.every(Boolean) && new Set(options.map(value => value.trim().toLocaleLowerCase("ru-RU"))).size === options.length));
-  const importedValid = imported.length > 0 && imported.every(item => item.prompt.trim() && item.correctAnswer.trim() && (item.points === 1 || item.points === 2) && (item.type === "text" || (item.options.length >= 2 && item.options.every(Boolean) && item.options.includes(item.correctAnswer) && new Set(item.options.map(value => value.trim().toLocaleLowerCase("ru-RU"))).size === item.options.length)));
-  const valid = Boolean(title.trim() && subject.trim() && groupName.trim() && (method === "pdf" ? importedValid : manualValid));
+  const pairsReady = pdfPairs.every(pair => pair.practiceFile && pair.keysFile && pair.phase === "ready" && pair.questions.length > 0);
+  const importedValid = pairsReady && imported.length <= MAX_IMPORTED_QUESTIONS && imported.every(importedQuestionValid);
+  const valid = Boolean(!importBusy && title.trim() && subject.trim() && groupName.trim() && (method === "pdf" ? importedValid : manualValid));
 
-  const choosePractice = (file: File | null) => { setPracticeFile(file); setImported([]); setEditingQuestionIndex(null); setImportSummary(""); setImportWarnings([]); setMessage(""); };
-  const chooseKeys = (file: File | null) => { setKeysFile(file); setImported([]); setEditingQuestionIndex(null); setImportSummary(""); setImportWarnings([]); setMessage(""); };
+  const resetPairFile = (pairId: string, field: "practiceFile" | "keysFile", file: File | null) => {
+    setPdfPairs(items => items.map(pair => pair.id === pairId ? { ...pair, [field]: file, questions: [], summary: "", warnings: [], error: "", phase: "idle", editingQuestionIndex: null } : pair));
+    setMessage("");
+  };
+  const addPdfPair = () => {
+    setPdfPairs(items => items.length >= MAX_PDF_PAIRS ? items : [...items, emptyPdfPair()]);
+    setMessage("");
+  };
+  const removePdfPair = (pairId: string) => {
+    setPdfPairs(items => items.length === 1 ? items : items.filter(pair => pair.id !== pairId));
+    setMessage("");
+  };
   const chooseMaterials = (files: FileList | null) => {
     if (!files) return;
     const selected = Array.from(files).slice(0, MAX_MATERIAL_FILES);
@@ -427,42 +457,57 @@ function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (pay
     setMaterialFiles(selected); setMessage("");
   };
   const recognize = async () => {
-    if (!practiceFile || !keysFile) return;
-    setImportBusy(true); setMessage(""); setImported([]); setImportSummary(""); setImportWarnings([]);
-    try {
-      const result = await importPdfPair(practiceFile, keysFile);
-      setImported(result.questions.map(item => ({ ...item, points })));
-      setEditingQuestionIndex(null);
-      setImportSummary(`${result.format}: ${result.summary}`);
-      setImportWarnings(result.warnings ?? []);
-      if (!title.trim()) setTitle(result.title);
-    } catch (error) {
-      const text = error instanceof Error ? error.message : "Не удалось распознать PDF";
-      if (/dynamically imported module|loading chunk|importing a module script failed/i.test(text)) {
-        setMessage("Приложение обновилось. Перезагружаем страницу — после этого выберите PDF ещё раз.");
-        window.setTimeout(() => window.location.reload(), 900);
-      } else setMessage(text);
+    if (!pdfPairs.every(pair => pair.practiceFile && pair.keysFile)) {
+      setMessage("Для каждого комплекта выберите PDF с заданием и PDF с ключами");
+      return;
     }
-    finally { setImportBusy(false); }
+    setImportBusy(true); setMessage("");
+    let titleAssigned = Boolean(title.trim());
+    let reloadNeeded = false;
+    for (const draft of pdfPairs) {
+      setPdfPairs(items => items.map(pair => pair.id === draft.id ? { ...pair, phase: "recognizing", questions: [], summary: "", warnings: [], error: "", editingQuestionIndex: null } : pair));
+      try {
+        const result = await importPdfPair(draft.practiceFile!, draft.keysFile!);
+        const questions = result.questions.map(item => ({ ...item, points }));
+        setPdfPairs(items => items.map(pair => pair.id === draft.id ? { ...pair, phase: "ready", questions, summary: `${result.format}: ${result.summary}`, warnings: result.warnings ?? [], error: "", editingQuestionIndex: null } : pair));
+        if (!titleAssigned) { setTitle(result.title); titleAssigned = true; }
+      } catch (error) {
+        const text = error instanceof Error ? error.message : "Не удалось распознать PDF";
+        const staleModule = /dynamically imported module|loading chunk|importing a module script failed/i.test(text);
+        const pairError = staleModule ? "Приложение обновилось. После перезагрузки выберите PDF ещё раз." : text;
+        setPdfPairs(items => items.map(pair => pair.id === draft.id ? { ...pair, phase: "error", questions: [], summary: "", warnings: [], error: pairError, editingQuestionIndex: null } : pair));
+        if (staleModule) { reloadNeeded = true; break; }
+      }
+    }
+    setImportBusy(false);
+    if (reloadNeeded) {
+      setMessage("Приложение обновилось. Перезагружаем страницу…");
+      window.setTimeout(() => window.location.reload(), 900);
+    }
   };
-  const updateImportedQuestion = (index: number, patch: Partial<ImportedQuestion>) => {
-    setImported(items => items.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item));
+  const updateImportedQuestion = (pairId: string, index: number, patch: Partial<ImportedQuestion>) => {
+    setPdfPairs(items => items.map(pair => pair.id === pairId ? { ...pair, questions: pair.questions.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item) } : pair));
   };
-  const updateImportedOption = (questionIndex: number, optionIndex: number, value: string) => {
-    setImported(items => items.map((item, itemIndex) => {
-      if (itemIndex !== questionIndex) return item;
-      const previous = item.options[optionIndex];
-      const nextOptions = item.options.map((option, index) => index === optionIndex ? value : option);
-      return { ...item, options: nextOptions, correctAnswer: item.correctAnswer === previous ? value : item.correctAnswer };
+  const updateImportedOption = (pairId: string, questionIndex: number, optionIndex: number, value: string) => {
+    setPdfPairs(items => items.map(pair => {
+      if (pair.id !== pairId) return pair;
+      return { ...pair, questions: pair.questions.map((item, itemIndex) => {
+        if (itemIndex !== questionIndex) return item;
+        const previous = item.options[optionIndex];
+        const nextOptions = item.options.map((option, index) => index === optionIndex ? value : option);
+        return { ...item, options: nextOptions, correctAnswer: item.correctAnswer === previous ? value : item.correctAnswer };
+      }) };
     }));
   };
-  const removeImportedQuestion = (index: number) => {
-    setImported(items => items.filter((_, itemIndex) => itemIndex !== index));
-    setEditingQuestionIndex(null);
+  const toggleImportedEditor = (pairId: string, index: number | null) => {
+    setPdfPairs(items => items.map(pair => ({ ...pair, editingQuestionIndex: pair.id === pairId ? index : null })));
+  };
+  const removeImportedQuestion = (pairId: string, index: number) => {
+    setPdfPairs(items => items.map(pair => pair.id === pairId ? { ...pair, questions: pair.questions.filter((_, itemIndex) => itemIndex !== index), editingQuestionIndex: null } : pair));
   };
   const submit = async (event: FormEvent) => {
     event.preventDefault(); if (!valid) return; setBusy(true); setMessage("");
-    const questions: ImportedQuestion[] = method === "pdf" ? imported : [{
+    const questions: ImportedQuestion[] = method === "pdf" ? pdfPairs.flatMap(pair => pair.questions) : [{
       type,
       prompt: question,
       correctAnswer: correct,
@@ -474,27 +519,55 @@ function CreateTask({ onClose, onCreate }: { onClose: () => void; onCreate: (pay
     catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось создать задание"); setBusy(false); }
   };
 
-  return <div className="modal-backdrop"><section className="modal create-modal import-modal" role="dialog" aria-modal="true" aria-labelledby="create-task-title"><header><div><span className="modal-step">НОВОЕ ЗАДАНИЕ</span><h2 id="create-task-title">{method === "pdf" ? "Загрузите задание и ключи" : "Что будем проверять?"}</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><form onSubmit={submit}>
-    <div className="creation-method" role="tablist" aria-label="Способ создания"><button type="button" role="tab" aria-selected={method === "pdf"} className={method === "pdf" ? "selected" : ""} onClick={() => { setMethod("pdf"); setMessage(""); }}>Из двух PDF</button><button type="button" role="tab" aria-selected={method === "manual"} className={method === "manual" ? "selected" : ""} onClick={() => { setMethod("manual"); setMessage(""); }}>Вручную</button></div>
+  return <div className="modal-backdrop"><section className="modal create-modal import-modal" role="dialog" aria-modal="true" aria-labelledby="create-task-title"><header><div><span className="modal-step">НОВОЕ ЗАДАНИЕ</span><h2 id="create-task-title">{method === "pdf" ? "Загрузите задания и ключи" : "Что будем проверять?"}</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><form onSubmit={submit}>
+    <div className="creation-method" role="tablist" aria-label="Способ создания"><button type="button" role="tab" aria-selected={method === "pdf"} className={method === "pdf" ? "selected" : ""} onClick={() => { setMethod("pdf"); setMessage(""); }}>Из PDF-комплектов</button><button type="button" role="tab" aria-selected={method === "manual"} className={method === "manual" ? "selected" : ""} onClick={() => { setMethod("manual"); setMessage(""); }}>Вручную</button></div>
     {method === "manual" && <div className="type-choice"><button type="button" className={type === "test" ? "selected" : ""} onClick={() => setType("test")}><span>ABC</span><strong>Тест</strong><small>Один вариант ответа</small></button><button type="button" className={type === "text" ? "selected" : ""} onClick={() => setType("text")}><span>Aa</span><strong>Своими словами</strong><small>Автоматическая оценка</small></button></div>}
     <div className="form-grid">
       <label className="wide">Название задания<input value={title} onChange={event => setTitle(event.target.value)} placeholder="Например, Questions Practice" /></label><label>Предмет<input value={subject} onChange={event => setSubject(event.target.value)} /></label><label>Класс<input value={groupName} onChange={event => setGroupName(event.target.value)} /></label><label>Срок выполнения<input type="datetime-local" value={dueAt} onChange={event => setDueAt(event.target.value)} /></label><label>Количество попыток<select value={maxAttempts ?? ""} onChange={event => setMaxAttempts(event.target.value ? Number(event.target.value) : null)}><option value="">Без ограничений</option><option value="1">1 попытка</option><option value="2">2 попытки</option><option value="3">3 попытки</option></select><small className="hint">При лимите ученику потребуется постоянный код.</small></label>
-      <section className="wide points-choice"><div><strong>Баллы за правильный ответ</strong><small>Можно изменить отдельно у каждого распознанного вопроса</small></div><div><button type="button" className={points === 1 ? "selected" : ""} onClick={() => { setPoints(1); setImported(items => items.map(item => ({ ...item, points: 1 }))); }}>1 балл</button><button type="button" className={points === 2 ? "selected" : ""} onClick={() => { setPoints(2); setImported(items => items.map(item => ({ ...item, points: 2 }))); }}>2 балла</button></div></section>
+      <section className="wide points-choice"><div><strong>Баллы за правильный ответ</strong><small>Можно изменить отдельно у каждого распознанного вопроса</small></div><div><button type="button" disabled={importBusy || busy} className={points === 1 ? "selected" : ""} onClick={() => { setPoints(1); setPdfPairs(items => items.map(pair => ({ ...pair, questions: pair.questions.map(item => ({ ...item, points: 1 })) }))); }}>1 балл</button><button type="button" disabled={importBusy || busy} className={points === 2 ? "selected" : ""} onClick={() => { setPoints(2); setPdfPairs(items => items.map(pair => ({ ...pair, questions: pair.questions.map(item => ({ ...item, points: 2 })) }))); }}>2 балла</button></div></section>
       <section className="wide briefing-editor"><div><strong>Памятка перед тестом <small>необязательно</small></strong><p>Ученик увидит правила и материалы до начала задания.</p></div><textarea value={instructionsText} onChange={event => setInstructionsText(event.target.value)} maxLength={10000} placeholder="Напишите правила, формулы, подсказки или порядок выполнения…" /><label className="material-picker"><input type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp" onChange={event => chooseMaterials(event.target.files)} /><span>＋ Прикрепить PDF или изображения</span><small>До {MAX_MATERIAL_FILES} файлов, каждый до 8 МБ</small></label>{materialFiles.length > 0 && <div className="material-file-list">{materialFiles.map((file, index) => <div key={`${file.name}-${file.lastModified}`}><b>{/\.pdf$/i.test(file.name) ? "PDF" : "IMG"}</b><span>{file.name}<small>{formatBytes(file.size)}</small></span><button type="button" aria-label={`Убрать ${file.name}`} onClick={() => setMaterialFiles(items => items.filter((_, itemIndex) => itemIndex !== index))}>×</button></div>)}</div>}</section>
       {method === "pdf" ? <>
-        <div className="wide pdf-pair"><PdfPicker label="1. Задание для учеников" hint="Любой PDF с текстовым слоем" file={practiceFile} onChange={choosePractice} /><PdfPicker label="2. Файл с ответами" hint="PDF с ключами или выделенными ответами" file={keysFile} onChange={chooseKeys} /></div>
-        <div className="wide import-actions"><button type="button" className="recognize-button" disabled={!practiceFile || !keysFile || importBusy} onClick={recognize}>{importBusy ? "Распознаём страницы…" : imported.length ? "Распознать заново" : "Распознать вопросы"}</button><span>PDF обрабатываются на вашем устройстве и не сохраняются.</span></div>
-        {imported.length > 0 && <div className="wide import-preview"><div className="import-success"><span>✓</span><div><strong>{imported.length} вопросов готовы</strong><small>{importSummary} · Проверьте и при необходимости исправьте вопросы</small></div></div>{importWarnings.length > 0 && <div className="import-warnings">{importWarnings.map(warning => <p key={warning}>⚠ {warning}</p>)}</div>}<div className="preview-list">{imported.map((item, index) => <div className={editingQuestionIndex === index ? "editing" : ""} key={index}><b>{index + 1}</b><p>{item.prompt}</p><span>{item.type === "test" ? `${item.options.length} вариантов` : "Короткий ответ"} · {item.points} {pointsLabel(item.points)}</span><em>Ответ: {item.correctAnswer}</em><button type="button" onClick={() => setEditingQuestionIndex(editingQuestionIndex === index ? null : index)}>{editingQuestionIndex === index ? "Свернуть" : "Изменить"}</button></div>)}</div>{editingQuestionIndex !== null && imported[editingQuestionIndex] && <div className="import-question-editor"><div className="import-editor-heading"><div><span>ВОПРОС {editingQuestionIndex + 1}</span><strong>Исправьте распознанные данные</strong></div><button type="button" onClick={() => setEditingQuestionIndex(null)} aria-label="Свернуть редактор">×</button></div><label>Текст вопроса<textarea value={imported[editingQuestionIndex].prompt} onChange={event => updateImportedQuestion(editingQuestionIndex, { prompt: event.target.value })} /></label><label>Баллы за правильный ответ<select value={imported[editingQuestionIndex].points} onChange={event => updateImportedQuestion(editingQuestionIndex, { points: Number(event.target.value) === 2 ? 2 : 1 })}><option value="1">1 балл</option><option value="2">2 балла</option></select></label>{imported[editingQuestionIndex].type === "test" ? <><div className="import-option-editor"><span className="import-option-label">Варианты ответа</span>{imported[editingQuestionIndex].options.map((option, optionIndex) => <div key={optionIndex}><span>{String.fromCharCode(65 + optionIndex)}</span><input aria-label={`Вариант ${optionIndex + 1}`} value={option} onChange={event => updateImportedOption(editingQuestionIndex, optionIndex, event.target.value)} /></div>)}</div><label>Правильный вариант<select value={imported[editingQuestionIndex].correctAnswer} onChange={event => updateImportedQuestion(editingQuestionIndex, { correctAnswer: event.target.value })}>{imported[editingQuestionIndex].options.map((option, optionIndex) => <option value={option} key={optionIndex}>{option || `Вариант ${optionIndex + 1}`}</option>)}</select></label></> : <><label>Правильный ответ<input value={imported[editingQuestionIndex].correctAnswer} onChange={event => updateImportedQuestion(editingQuestionIndex, { correctAnswer: event.target.value })} /></label><label>Допустимые варианты<textarea value={imported[editingQuestionIndex].acceptedAnswers.join("\n")} onChange={event => updateImportedQuestion(editingQuestionIndex, { acceptedAnswers: event.target.value.split(/\n+/).map(value => value.trim()).filter(Boolean) })} placeholder="Каждый вариант с новой строки" /></label></>}<div className="import-editor-actions"><button type="button" className="secondary-danger" onClick={() => removeImportedQuestion(editingQuestionIndex)}>Удалить вопрос</button><button type="button" className="primary" onClick={() => setEditingQuestionIndex(null)}>Готово</button></div></div>}</div>}
+        <div className="wide pdf-pair-list">{pdfPairs.map((pair, index) => <PdfPairEditor key={pair.id} pair={pair} index={index} total={pdfPairs.length} questionOffset={pdfPairs.slice(0, index).reduce((sum, item) => sum + item.questions.length, 0)} busy={importBusy || busy} onPractice={file => resetPairFile(pair.id, "practiceFile", file)} onKeys={file => resetPairFile(pair.id, "keysFile", file)} onRemove={() => removePdfPair(pair.id)} onToggleEditor={questionIndex => toggleImportedEditor(pair.id, questionIndex)} onUpdateQuestion={(questionIndex, patch) => updateImportedQuestion(pair.id, questionIndex, patch)} onUpdateOption={(questionIndex, optionIndex, value) => updateImportedOption(pair.id, questionIndex, optionIndex, value)} onRemoveQuestion={questionIndex => removeImportedQuestion(pair.id, questionIndex)} />)}</div>
+        <div className="wide pdf-pair-controls"><button type="button" className="add-pdf-pair" disabled={pdfPairs.length >= MAX_PDF_PAIRS || importBusy || busy} onClick={addPdfPair}>＋ Добавить комплект PDF</button><span>{pdfPairs.length} из {MAX_PDF_PAIRS} комплектов</span></div>
+        <div className="wide import-actions"><button type="button" className="recognize-button" disabled={!pdfPairs.every(pair => pair.practiceFile && pair.keysFile) || importBusy || busy} onClick={recognize}>{importBusy ? "Распознаём комплекты по очереди…" : imported.length ? "Распознать все заново" : "Распознать все комплекты"}</button><span>PDF обрабатываются по очереди на вашем устройстве и не сохраняются.</span></div>
+        <div className={`wide import-total ${imported.length > MAX_IMPORTED_QUESTIONS ? "limit-error" : ""}`}><strong>{imported.length} вопросов всего</strong><span>{pairsReady ? `${pdfPairs.length} ${pdfPairs.length === 1 ? "комплект готов" : pdfPairs.length < 5 ? "комплекта готовы" : "комплектов готовы"}` : "Распознайте каждый добавленный комплект"}</span>{imported.length > MAX_IMPORTED_QUESTIONS && <p>В одном задании можно опубликовать до {MAX_IMPORTED_QUESTIONS} вопросов. Удалите лишние вопросы или комплект.</p>}</div>
       </> : <>
-        <label className="wide">Вопрос<textarea value={question} onChange={event => setQuestion(event.target.value)} placeholder="Введите вопрос для ученика" /></label>{type === "test" && <div className="wide options-editor"><span className="options-editor-title">Варианты ответа</span>{options.map((option, index) => <div key={index}><span>{String.fromCharCode(65 + index)}</span><input aria-label={`Вариант ${index + 1}`} value={option} onChange={event => setOptions(options.map((value, itemIndex) => itemIndex === index ? event.target.value : value))} placeholder={`Вариант ${index + 1}`} /></div>)}</div>}<label className="wide">{type === "test" ? "Правильный вариант (точно как выше)" : "Эталонный короткий ответ"}<input value={correct} onChange={event => setCorrect(event.target.value)} placeholder={type === "test" ? "Скопируйте правильный вариант" : "Например, x = 4"} /><small className="hint">Система не учитывает регистр, пробелы и знаки препинания.</small></label>{type === "text" && <label className="wide">Допустимые варианты ответа <small className="hint">Необязательно. Каждый вариант - с новой строки или через точку с запятой.</small><textarea value={accepted} onChange={event => setAccepted(event.target.value)} placeholder={"Например:\nx равен 4\nответ: 4"} /></label>}
+        <label className="wide">Вопрос<textarea value={question} onChange={event => setQuestion(event.target.value)} placeholder="Введите вопрос для ученика" /></label>{type === "test" && <div className="wide options-editor"><span className="options-editor-title">Варианты ответа</span>{options.map((option, index) => <div key={index}><span>{String.fromCharCode(65 + index)}</span><input aria-label={`Вариант ${index + 1}`} value={option} onChange={event => setOptions(options.map((value, itemIndex) => itemIndex === index ? event.target.value : value))} placeholder={`Вариант ${index + 1}`} /></div>)}</div>}<label className="wide">{type === "test" ? "Правильный вариант (точно как выше)" : "Эталонный короткий ответ"}<input value={correct} onChange={event => setCorrect(event.target.value)} placeholder={type === "test" ? "Скопируйте правильный вариант" : "Например, x = 4"} /><small className="hint">{type === "test" ? "Выбранный вариант должен точно совпадать с одним из вариантов." : "Для короткого ответа система не учитывает регистр, пробелы и знаки препинания."}</small></label>{type === "text" && <label className="wide">Допустимые варианты ответа <small className="hint">Необязательно. Каждый вариант - с новой строки или через точку с запятой.</small><textarea value={accepted} onChange={event => setAccepted(event.target.value)} placeholder={"Например:\nx равен 4\nответ: 4"} /></label>}
       </>}
       {message && <div className="form-error wide">{message}</div>}
     </div><footer><button type="button" className="secondary" onClick={onClose}>Отмена</button><button className="primary" disabled={!valid || busy}>{busy ? "Создаём…" : method === "pdf" ? `Создать ${imported.length || ""} вопросов и получить ссылку →` : "Создать и получить ссылку →"}</button></footer>
   </form></section></div>;
 }
 
-function PdfPicker({ label, hint, file, onChange }: { label: string; hint: string; file: File | null; onChange: (file: File | null) => void }) {
-  return <label className={`pdf-picker ${file ? "has-file" : ""}`}><input type="file" accept="application/pdf,.pdf" onChange={event => onChange(event.target.files?.[0] ?? null)} /><span className="pdf-icon">PDF</span><strong>{file?.name ?? label}</strong><small>{file ? `${Math.max(1, Math.round(file.size / 1024))} КБ` : hint}</small><em>{file ? "Заменить" : "Выбрать файл"}</em></label>;
+type PdfPairEditorProps = {
+  pair: PdfPairDraft;
+  index: number;
+  total: number;
+  questionOffset: number;
+  busy: boolean;
+  onPractice: (file: File | null) => void;
+  onKeys: (file: File | null) => void;
+  onRemove: () => void;
+  onToggleEditor: (index: number | null) => void;
+  onUpdateQuestion: (index: number, patch: Partial<ImportedQuestion>) => void;
+  onUpdateOption: (questionIndex: number, optionIndex: number, value: string) => void;
+  onRemoveQuestion: (index: number) => void;
+};
+
+function PdfPairEditor({ pair, index, total, questionOffset, busy, onPractice, onKeys, onRemove, onToggleEditor, onUpdateQuestion, onUpdateOption, onRemoveQuestion }: PdfPairEditorProps) {
+  const editingIndex = pair.editingQuestionIndex;
+  const editingQuestion = editingIndex === null ? null : pair.questions[editingIndex];
+  const status = pair.phase === "recognizing" ? "Распознаём…" : pair.phase === "ready" ? `${pair.questions.length} вопросов` : pair.phase === "error" ? "Нужна проверка" : pair.practiceFile && pair.keysFile ? "Готов к распознаванию" : "Выберите два PDF";
+  return <section className={`pdf-pair-card ${pair.phase}`}>
+    <div className="pdf-pair-heading"><div><span>КОМПЛЕКТ {index + 1}</span><strong>{pair.practiceFile?.name.replace(/\.pdf$/i, "") || `Задание ${index + 1}`}</strong></div><div><small>{status}</small>{total > 1 && <button type="button" disabled={busy} onClick={onRemove} aria-label={`Удалить комплект ${index + 1}`}>Удалить</button>}</div></div>
+    <div className="pdf-pair"><PdfPicker label="Задание для учеников" hint="PDF с вопросами" file={pair.practiceFile} disabled={busy} onChange={onPractice} /><PdfPicker label="Файл с ответами" hint="PDF с ключами" file={pair.keysFile} disabled={busy} onChange={onKeys} /></div>
+    {pair.error && <div className="form-error pdf-pair-error">{pair.error}</div>}
+    {pair.questions.length > 0 && <div className="import-preview"><div className="import-success"><span>✓</span><div><strong>{pair.questions.length} вопросов готовы</strong><small>{pair.summary} · Проверьте и при необходимости исправьте вопросы</small></div></div>{pair.warnings.length > 0 && <div className="import-warnings">{pair.warnings.map((warning, warningIndex) => <p key={`${warning}-${warningIndex}`}>⚠ {warning}</p>)}</div>}<div className="preview-list">{pair.questions.map((item, questionIndex) => <div className={editingIndex === questionIndex ? "editing" : ""} key={questionIndex}><b>{questionOffset + questionIndex + 1}</b><p>{item.prompt}</p><span>{item.type === "test" ? `${item.options.length} вариантов` : "Короткий ответ"} · {item.points} {pointsLabel(item.points)}</span><em>Ответ: {item.correctAnswer}</em><button type="button" onClick={() => onToggleEditor(editingIndex === questionIndex ? null : questionIndex)}>{editingIndex === questionIndex ? "Свернуть" : "Изменить"}</button></div>)}</div>{editingQuestion && editingIndex !== null && <div className="import-question-editor"><div className="import-editor-heading"><div><span>ВОПРОС {questionOffset + editingIndex + 1}</span><strong>Исправьте распознанные данные</strong></div><button type="button" onClick={() => onToggleEditor(null)} aria-label="Свернуть редактор">×</button></div><label>Текст вопроса<textarea value={editingQuestion.prompt} onChange={event => onUpdateQuestion(editingIndex, { prompt: event.target.value })} /></label><label>Баллы за правильный ответ<select value={editingQuestion.points} onChange={event => onUpdateQuestion(editingIndex, { points: Number(event.target.value) === 2 ? 2 : 1 })}><option value="1">1 балл</option><option value="2">2 балла</option></select></label>{editingQuestion.type === "test" ? <><div className="import-option-editor"><span className="import-option-label">Варианты ответа</span>{editingQuestion.options.map((option, optionIndex) => <div key={optionIndex}><span>{String.fromCharCode(65 + optionIndex)}</span><input aria-label={`Вариант ${optionIndex + 1}`} value={option} onChange={event => onUpdateOption(editingIndex, optionIndex, event.target.value)} /></div>)}</div><label>Правильный вариант<select value={editingQuestion.correctAnswer} onChange={event => onUpdateQuestion(editingIndex, { correctAnswer: event.target.value })}>{editingQuestion.options.map((option, optionIndex) => <option value={option} key={optionIndex}>{option || `Вариант ${optionIndex + 1}`}</option>)}</select></label></> : <><label>Правильный ответ<input value={editingQuestion.correctAnswer} onChange={event => onUpdateQuestion(editingIndex, { correctAnswer: event.target.value })} /></label><label>Допустимые варианты<textarea value={editingQuestion.acceptedAnswers.join("\n")} onChange={event => onUpdateQuestion(editingIndex, { acceptedAnswers: event.target.value.split(/\n+/).map(value => value.trim()).filter(Boolean) })} placeholder="Каждый вариант с новой строки" /></label></>}<div className="import-editor-actions"><button type="button" className="secondary-danger" onClick={() => onRemoveQuestion(editingIndex)}>Удалить вопрос</button><button type="button" className="primary" onClick={() => onToggleEditor(null)}>Готово</button></div></div>}</div>}
+  </section>;
+}
+
+function PdfPicker({ label, hint, file, disabled = false, onChange }: { label: string; hint: string; file: File | null; disabled?: boolean; onChange: (file: File | null) => void }) {
+  return <label className={`pdf-picker ${file ? "has-file" : ""} ${disabled ? "disabled" : ""}`}><input type="file" accept="application/pdf,.pdf" disabled={disabled} onChange={event => onChange(event.target.files?.[0] ?? null)} /><span className="pdf-icon">PDF</span><strong>{file?.name ?? label}</strong><small>{file ? `${Math.max(1, Math.round(file.size / 1024))} КБ` : hint}</small><em>{file ? "Заменить" : "Выбрать файл"}</em></label>;
 }
 
 function initials(name: string) { return name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]?.toUpperCase()).join("") || "У"; }

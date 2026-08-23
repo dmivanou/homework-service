@@ -1,13 +1,16 @@
 import { getD1 } from "@/db";
 import { cleanText, error, json, readJson, sameOrigin } from "@/lib/api";
 import { getTeacher } from "@/lib/auth";
-import { normalizeAnswer } from "@/lib/grading";
+import { normalizeTestOption } from "@/lib/grading";
 import { publicToken } from "@/lib/ids";
 import { uniqueOptions } from "@/lib/questions";
 
 type QuestionInput = { type?: "test" | "text"; prompt?: string; correctAnswer?: string; options?: string[]; acceptedAnswers?: string[]; points?: number };
 type Body = { title?: string; subject?: string; groupName?: string; instructionsText?: string; dueAt?: string | number | null; maxAttempts?: number | null; questions?: QuestionInput[] };
 type AssignmentRow = { id: string; public_token: string; title: string; subject: string; group_name: string; due_at: number | null; max_attempts: number | null; status: string; created_at: number; submitted: number; question_count: number; owner_name: string; owner_email: string };
+
+const MAX_ASSIGNMENT_QUESTIONS = 1000;
+const MAX_QUESTION_OPTIONS = 32;
 
 function mapAssignment(row: AssignmentRow) {
   return { id: row.id, publicToken: row.public_token, title: row.title, subject: row.subject, groupName: row.group_name, dueAt: row.due_at, maxAttempts: row.max_attempts, status: row.status, createdAt: row.created_at, submitted: Number(row.submitted), questionCount: Number(row.question_count), ownerName: row.owner_name, ownerEmail: row.owner_email };
@@ -43,14 +46,16 @@ export async function POST(request: Request) {
   const subject = cleanText(body?.subject, 80);
   const groupName = cleanText(body?.groupName, 80);
   const instructionsText = cleanText(body?.instructionsText, 10000);
-  const questionInputs = Array.isArray(body?.questions) ? body.questions.slice(0, 200) : [];
+  const questionInputs = Array.isArray(body?.questions) ? body.questions : [];
   if (!title || !subject || !groupName) return error("Заполните название, предмет и класс");
   if (!questionInputs.length) return error("Добавьте хотя бы один вопрос");
+  if (questionInputs.length > MAX_ASSIGNMENT_QUESTIONS) return error(`В одном задании можно опубликовать до ${MAX_ASSIGNMENT_QUESTIONS} вопросов`);
+  if (questionInputs.some(question => Array.isArray(question?.options) && question.options.length > MAX_QUESTION_OPTIONS)) return error(`В одном вопросе можно указать до ${MAX_QUESTION_OPTIONS} вариантов ответа`);
 
   let duplicateOptions = false;
   let invalidPoints = false;
   const cleaned = questionInputs.map((question, index) => {
-    const rawOptions = Array.isArray(question.options) ? question.options.map(x => cleanText(x, 300)).filter(Boolean).slice(0, 8) : [];
+    const rawOptions = Array.isArray(question.options) ? question.options.map(x => cleanText(x, 300)).filter(Boolean) : [];
     const options = uniqueOptions(rawOptions);
     if (options.length !== rawOptions.length) duplicateOptions = true;
     const requestedPoints = question.points === undefined ? 1 : Number(question.points);
@@ -65,7 +70,7 @@ export async function POST(request: Request) {
   if (duplicateOptions) return error("Варианты ответа не должны повторяться");
   if (invalidPoints) return error("За вопрос можно назначить только 1 или 2 балла");
   if (cleaned.some(question => !question.prompt || !question.correctAnswer || (question.type === "test" && question.options.length < 2))) return error("Проверьте вопросы и правильные ответы");
-  if (cleaned.some(question => question.type === "test" && !question.options.some(option => normalizeAnswer(option) === normalizeAnswer(question.correctAnswer)))) return error("Правильный ответ теста должен совпадать с одним из вариантов");
+  if (cleaned.some(question => question.type === "test" && !question.options.some(option => normalizeTestOption(option) === normalizeTestOption(question.correctAnswer)))) return error("Правильный ответ теста должен совпадать с одним из вариантов");
 
   let dueAt: number | null = null;
   if (body?.dueAt) { const parsed = typeof body.dueAt === "number" ? body.dueAt : Date.parse(body.dueAt); if (Number.isFinite(parsed)) dueAt = parsed; }

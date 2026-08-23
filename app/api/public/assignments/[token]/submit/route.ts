@@ -1,6 +1,6 @@
 import { getD1 } from "@/db";
 import { cleanText, error, json, readJson, sameOrigin } from "@/lib/api";
-import { gradeAnswer, normalizeAnswer } from "@/lib/grading";
+import { gradeAnswer, normalizeTestOption } from "@/lib/grading";
 import { uniqueOptions } from "@/lib/questions";
 import { studentIdentity } from "@/lib/students";
 
@@ -90,7 +90,7 @@ export async function POST(request: Request, context: Context) {
   if (submittedAnswers.length !== questions.results.length || new Set(submittedIds).size !== submittedIds.length || submittedIds.some(id => !questionIds.has(id))) return error("Неверный набор ответов");
   const answerMap = new Map(submittedAnswers.map(answer => [answer.questionId, cleanText(answer.text, 2000)]));
   if (questions.results.some(question => !answerMap.get(question.id))) return error("Ответьте на все вопросы");
-  if (questions.results.some(question => question.type === "test" && !uniqueOptions(JSON.parse(question.options_json)).some(option => normalizeAnswer(option) === normalizeAnswer(answerMap.get(question.id) ?? "")))) return error("Выбран неизвестный вариант ответа");
+  if (questions.results.some(question => question.type === "test" && !uniqueOptions(JSON.parse(question.options_json)).some(option => normalizeTestOption(option) === normalizeTestOption(answerMap.get(question.id) ?? "")))) return error("Выбран неизвестный вариант ответа");
 
   const graded = questions.results.map(question => {
     const text = answerMap.get(question.id) ?? "";
