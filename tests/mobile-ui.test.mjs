@@ -28,6 +28,9 @@ test("keeps teacher cards and large assignments usable on narrow mobile screens"
   assert.match(studentUi, /Отвечено \{answeredCount\}/);
   assert.equal((studentUi.match(/className="student-field-title"/g) ?? []).length, 2);
   assert.match(css, /\.student-field-title\{display:flex;[^}]*align-items:baseline;[^}]*justify-content:space-between/);
+  assert.match(page, /Удалить ученика/u);
+  assert.match(page, /Задания и работы других учеников сохранятся/u);
+  assert.match(css, /\.student-detail-modal>footer\{display:grid;grid-template-columns:1fr 1fr/);
 });
 
 test("keeps the service worker registration and cache versions aligned", async () => {

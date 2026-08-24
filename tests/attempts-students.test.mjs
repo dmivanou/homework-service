@@ -151,6 +151,59 @@ test("persists one resumable draft per assignment and student without consuming 
   }
 });
 
+test("deletes only the selected student's answers, attempts and drafts", async () => {
+  const database = new DatabaseSync(":memory:");
+  database.exec("PRAGMA foreign_keys = ON");
+
+  try {
+    for (const name of await migrationFiles()) await applyMigration(database, name);
+    database.exec(`
+      INSERT INTO teachers (id, email, name, password_hash, password_salt, created_at, role)
+      VALUES ('teacher-delete', 'delete@example.test', 'Delete Teacher', 'hash', 'salt', 1, 'teacher');
+      INSERT INTO assignments
+        (id, teacher_id, public_token, title, subject, group_name, due_at, status, created_at, instructions_text)
+      VALUES ('assignment-delete', 'teacher-delete', 'delete-token', 'Delete task', 'English', 'A1', NULL, 'active', 1, '');
+      INSERT INTO questions
+        (id, assignment_id, sort_order, type, prompt, correct_answer, options_json, accepted_answers_json, points)
+      VALUES ('question-delete', 'assignment-delete', 0, 'test', 'Pick one', 'B', '["A","B"]', '[]', 1);
+      INSERT INTO submissions
+        (id, assignment_id, student_name, student_code, student_key, attempt_number, idempotency_key,
+         score, max_score, status, submitted_at)
+      VALUES
+        ('submission-delete', 'assignment-delete', 'Delete Me', 'delete-me', 'code:delete-me', 1,
+         'request-delete', 1, 1, 'graded', 10),
+        ('submission-keep', 'assignment-delete', 'Keep Me', 'keep-me', 'code:keep-me', 1,
+         'request-keep', 1, 1, 'graded', 11);
+      INSERT INTO answers
+        (id, submission_id, question_id, answer_text, score, confidence, status, feedback)
+      VALUES
+        ('answer-delete', 'submission-delete', 'question-delete', 'B', 1, 100, 'correct', 'OK'),
+        ('answer-keep', 'submission-keep', 'question-delete', 'B', 1, 100, 'correct', 'OK');
+      INSERT INTO submission_drafts
+        (id, assignment_id, student_name, student_code, student_key, attempt_id, resume_token_hash,
+         answers_json, current_question_index, created_at, updated_at)
+      VALUES
+        ('draft-delete', 'assignment-delete', 'Delete Me', 'delete-me', 'code:delete-me', 'attempt-delete',
+         'hash-delete', '{}', 0, 10, 10),
+        ('draft-keep', 'assignment-delete', 'Keep Me', 'keep-me', 'code:keep-me', 'attempt-keep',
+         'hash-keep', '{}', 0, 11, 11);
+    `);
+
+    const studentKey = "code:delete-me";
+    database.prepare("DELETE FROM answers WHERE submission_id IN (SELECT id FROM submissions WHERE student_key = ?)").run(studentKey);
+    database.prepare("DELETE FROM submissions WHERE student_key = ?").run(studentKey);
+    database.prepare("DELETE FROM submission_drafts WHERE student_key = ?").run(studentKey);
+
+    assert.deepEqual(database.prepare("SELECT id FROM submissions ORDER BY id").all().map(row => row.id), ["submission-keep"]);
+    assert.deepEqual(database.prepare("SELECT id FROM answers ORDER BY id").all().map(row => row.id), ["answer-keep"]);
+    assert.deepEqual(database.prepare("SELECT id FROM submission_drafts ORDER BY id").all().map(row => row.id), ["draft-keep"]);
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM assignments").get().count, 1);
+    assert.deepEqual(database.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    database.close();
+  }
+});
+
 test("migrates legacy submissions without data loss and enforces attempt invariants", async () => {
   const database = new DatabaseSync(":memory:");
   database.exec("PRAGMA foreign_keys = ON");
@@ -403,6 +456,11 @@ test("keeps attempt and student-profile APIs protected and public payloads answe
   assert.match(studentsRoute, /COUNT\(DISTINCT assignment_id\)/u);
   assert.match(studentDetailRoute, /PARTITION BY s\.assignment_id/u);
   assert.match(studentDetailRoute, /WHERE s\.student_key = \?/u);
+  assert.match(studentDetailRoute, /export async function DELETE/u);
+  assert.match(studentDetailRoute, /sameOrigin\(request\)/u);
+  assert.match(studentDetailRoute, /DELETE FROM answers WHERE submission_id IN/u);
+  assert.match(studentDetailRoute, /DELETE FROM submissions WHERE student_key = \?/u);
+  assert.match(studentDetailRoute, /DELETE FROM submission_drafts WHERE student_key = \?/u);
   assert.match(assignmentDetailRoute, /sameOrigin\(request\)/u);
   assert.match(assignmentDetailRoute, /maxAttempts < 1 \|\| maxAttempts > 10/u);
 
@@ -425,6 +483,9 @@ test("keeps attempt and student-profile APIs protected and public payloads answe
   assert.match(teacherUi, /useState<"questions" \| "submissions">\(focusedSubmissionId \? "submissions" : "questions"\)/u);
   assert.match(teacherUi, /useState<string \| null>\(focusedSubmissionId\)/u);
   assert.match(teacherUi, /Попытки и пересдачи/u);
+  assert.match(teacherUi, /Удалить ученика/u);
+  assert.match(teacherUi, /DeleteStudentModal/u);
+  assert.match(teacherUi, /method: "DELETE"/u);
 
   assert.match(attemptsMigration, /CREATE TRIGGER `enforce_submission_attempt_limit`/u);
   assert.match(attemptsMigration, /RAISE\(ABORT, 'attempt_limit_reached'\)/u);

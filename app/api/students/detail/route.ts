@@ -1,5 +1,5 @@
 import { getD1 } from "@/db";
-import { error, json } from "@/lib/api";
+import { error, json, sameOrigin } from "@/lib/api";
 import { getTeacher } from "@/lib/auth";
 import { scorePercent, validStudentIdentity } from "@/lib/students";
 
@@ -82,4 +82,24 @@ export async function GET(request: Request) {
       maxAttempts: item.max_attempts,
     })),
   });
+}
+
+export async function DELETE(request: Request) {
+  const teacher = await getTeacher(request);
+  if (!teacher) return error("Требуется вход", 401);
+  if (!sameOrigin(request)) return error("Недопустимый источник запроса", 403);
+  const studentKey = new URL(request.url).searchParams.get("key") ?? "";
+  if (!validStudentIdentity(studentKey)) return error("Некорректный идентификатор ученика");
+  const d1 = getD1();
+  const existing = await d1.prepare("SELECT COUNT(*) AS attempts FROM submissions WHERE student_key = ?")
+    .bind(studentKey)
+    .first<{ attempts: number }>();
+  const attempts = Number(existing?.attempts ?? 0);
+  if (!attempts) return error("Ученик не найден", 404);
+  await d1.batch([
+    d1.prepare("DELETE FROM answers WHERE submission_id IN (SELECT id FROM submissions WHERE student_key = ?)").bind(studentKey),
+    d1.prepare("DELETE FROM submissions WHERE student_key = ?").bind(studentKey),
+    d1.prepare("DELETE FROM submission_drafts WHERE student_key = ?").bind(studentKey),
+  ]);
+  return json({ deleted: true, attempts });
 }

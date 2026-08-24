@@ -50,6 +50,8 @@ export default function Home() {
   const [focusedSubmissionId, setFocusedSubmissionId] = useState<string | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [studentCandidate, setStudentCandidate] = useState<Student | null>(null);
+  const [studentDeleteCandidate, setStudentDeleteCandidate] = useState<Student | null>(null);
+  const [studentDeleteBusy, setStudentDeleteBusy] = useState(false);
   const [studentDetail, setStudentDetail] = useState<StudentDetail | null>(null);
   const [studentDetailLoading, setStudentDetailLoading] = useState(false);
   const [studentDetailError, setStudentDetailError] = useState("");
@@ -75,7 +77,7 @@ export default function Home() {
     };
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
-      navigator.serviceWorker.register("/sw.js?v=20", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => undefined);
+      navigator.serviceWorker.register("/sw.js?v=21", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => undefined);
     }
     api<{ user: User }>("/api/auth/me").then(data => { setUser(data.user); return loadData(); }).catch(() => undefined).finally(() => setAuthLoading(false));
     const onInstall = (event: Event) => { event.preventDefault(); setInstallEvent(event); };
@@ -85,12 +87,12 @@ export default function Home() {
 
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(""), 2800); return () => window.clearTimeout(timer); }, [toast]);
   useEffect(() => {
-    const modalOpen = createOpen || Boolean(inviteUrl) || Boolean(detailAssignment) || Boolean(studentCandidate) || settingsOpen || Boolean(closeCandidate) || Boolean(deleteCandidate);
+    const modalOpen = createOpen || Boolean(inviteUrl) || Boolean(detailAssignment) || Boolean(studentCandidate) || Boolean(studentDeleteCandidate) || settingsOpen || Boolean(closeCandidate) || Boolean(deleteCandidate);
     if (!modalOpen) return;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => { document.body.style.overflow = previousOverflow; };
-  }, [closeCandidate, createOpen, deleteCandidate, detailAssignment, inviteUrl, settingsOpen, studentCandidate]);
+  }, [closeCandidate, createOpen, deleteCandidate, detailAssignment, inviteUrl, settingsOpen, studentCandidate, studentDeleteCandidate]);
 
   if (authLoading) return <LoadingScreen />;
   if (!user) return <AuthScreen onAuthenticated={(next) => { setUser(next); loadData().catch(error => setToast(error.message)); }} />;
@@ -189,6 +191,23 @@ export default function Home() {
     } catch (error) { setToast(error instanceof Error ? error.message : "Не удалось удалить задание"); }
     finally { setDeleteBusy(false); }
   };
+  const requestStudentDelete = (student: Student) => {
+    setStudentCandidate(null);
+    setStudentDetail(null);
+    setStudentDetailError("");
+    setStudentDeleteCandidate(student);
+  };
+  const deleteStudent = async () => {
+    if (!studentDeleteCandidate) return;
+    setStudentDeleteBusy(true);
+    try {
+      await api(`/api/students/detail?key=${encodeURIComponent(studentDeleteCandidate.key)}`, { method: "DELETE", body: "{}" });
+      await loadData();
+      setStudentDeleteCandidate(null);
+      setToast("Ученик и все его результаты удалены");
+    } catch (error) { setToast(error instanceof Error ? error.message : "Не удалось удалить ученика"); }
+    finally { setStudentDeleteBusy(false); }
+  };
   const inviteTeacher = async () => {
     try {
       const data = await api<{ invite: { token: string } }>("/api/teacher-invites", { method: "POST", body: "{}" });
@@ -220,11 +239,12 @@ export default function Home() {
     {createOpen && <CreateTask onClose={() => setCreateOpen(false)} onCreate={async payload => { const { materialFiles, ...assignmentPayload } = payload; const data = await api<{ assignment: Assignment }>("/api/assignments", { method: "POST", body: JSON.stringify(assignmentPayload) }); try { for (const file of materialFiles) await uploadMaterial(data.assignment.id, file); } catch (error) { await api(`/api/assignments/${data.assignment.id}`, { method: "DELETE", body: "{}" }).catch(() => undefined); throw error; } setAssignments(items => [data.assignment, ...items]); setCreateOpen(false); setView("assignments"); setToast("Задание создано — ссылка готова"); }} />}
     {inviteUrl && <InviteModal url={inviteUrl} onClose={() => setInviteUrl("")} onCopy={async () => { await navigator.clipboard.writeText(inviteUrl); setToast("Ссылка скопирована"); }} />}
     {detailAssignment && <AssignmentDetailModal assignment={detailAssignment} submissions={detailSubmissions} focusedSubmissionId={focusedSubmissionId} onClose={() => { setDetailAssignment(null); setFocusedSubmissionId(null); }} onShare={() => share(detailAssignment)} onAttemptsChange={maxAttempts => updateAssignmentAttempts(detailAssignment, maxAttempts)} />}
-    {studentCandidate && <StudentDetailModal student={studentCandidate} detail={studentDetail} loading={studentDetailLoading} error={studentDetailError} onOpenAttempt={attempt => { void openStudentAttempt(attempt); }} onClose={() => { setStudentCandidate(null); setStudentDetail(null); setStudentDetailError(""); }} />}
+    {studentCandidate && <StudentDetailModal student={studentCandidate} detail={studentDetail} loading={studentDetailLoading} error={studentDetailError} onOpenAttempt={attempt => { void openStudentAttempt(attempt); }} onDelete={() => requestStudentDelete(studentDetail?.student ?? studentCandidate)} onClose={() => { setStudentCandidate(null); setStudentDetail(null); setStudentDetailError(""); }} />}
     {detailLoading && <div className="detail-loading" role="status"><span className="brand-mark">п</span><strong>Открываем задание…</strong></div>}
     {settingsOpen && <AccountSettingsModal user={user} onClose={() => setSettingsOpen(false)} onToast={setToast} />}
     {closeCandidate && <CloseAssignmentModal assignment={closeCandidate} busy={statusBusy} onClose={() => !statusBusy && setCloseCandidate(null)} onConfirm={closeAssignment} />}
     {deleteCandidate && <DeleteAssignmentModal assignment={deleteCandidate} busy={deleteBusy} onClose={() => !deleteBusy && setDeleteCandidate(null)} onDelete={deleteAssignment} />}
+    {studentDeleteCandidate && <DeleteStudentModal student={studentDeleteCandidate} busy={studentDeleteBusy} onClose={() => !studentDeleteBusy && setStudentDeleteCandidate(null)} onDelete={deleteStudent} />}
     {toast && <div className="toast" role="status"><span>✓</span>{toast}</div>}
   </main>;
 }
@@ -357,6 +377,10 @@ function DeleteAssignmentModal({ assignment, busy, onClose, onDelete }: { assign
   return <div className="modal-backdrop"><section className="modal delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-assignment-title"><header><div><span className="modal-step">НЕОБРАТИМОЕ ДЕЙСТВИЕ</span><h2 id="delete-assignment-title">Удалить задание?</h2></div><button className="close" onClick={onClose} aria-label="Закрыть" disabled={busy}>×</button></header><div className="delete-content"><p>Задание <strong>«{assignment.title}»</strong> будет удалено навсегда.</p><div className="delete-summary"><span>{assignment.questionCount}<small>вопросов</small></span><span>{assignment.submitted}<small>результатов</small></span></div>{assignment.submitted > 0 && <div className="delete-warning">Вместе с заданием удалятся ответы учеников и статистика. Восстановить их не получится.</div>}<footer><button className="secondary" onClick={onClose} disabled={busy}>Отмена</button><button className="danger-button" onClick={onDelete} disabled={busy}>{busy ? "Удаляем…" : "Удалить навсегда"}</button></footer></div></section></div>;
 }
 
+function DeleteStudentModal({ student, busy, onClose, onDelete }: { student: Student; busy: boolean; onClose: () => void; onDelete: () => Promise<void> }) {
+  return <div className="modal-backdrop"><section className="modal delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-student-title"><header><div><span className="modal-step">НЕОБРАТИМОЕ ДЕЙСТВИЕ</span><h2 id="delete-student-title">Удалить ученика?</h2></div><button className="close" onClick={onClose} aria-label="Закрыть" disabled={busy}>×</button></header><div className="delete-content"><p>Ученик <strong>«{student.name}»</strong> будет удалён из общего журнала.</p><div className="delete-summary"><span>{student.assignmentsCompleted}<small>заданий</small></span><span>{student.attempts}<small>попыток</small></span></div><div className="delete-warning">Удалятся все отправленные ответы, результаты и незавершённые черновики этого ученика. Задания и работы других учеников сохранятся. Восстановить данные не получится.</div><footer><button className="secondary" onClick={onClose} disabled={busy}>Отмена</button><button className="danger-button" onClick={onDelete} disabled={busy}>{busy ? "Удаляем…" : "Удалить ученика"}</button></footer></div></section></div>;
+}
+
 function CloseAssignmentModal({ assignment, busy, onClose, onConfirm }: { assignment: Assignment; busy: boolean; onClose: () => void; onConfirm: () => Promise<void> }) {
   return <div className="modal-backdrop"><section className="modal status-modal" role="dialog" aria-modal="true" aria-labelledby="close-assignment-title"><header><div><span className="modal-step">ИЗМЕНЕНИЕ ДОСТУПА</span><h2 id="close-assignment-title">Закрыть задание?</h2></div><button className="close" onClick={onClose} aria-label="Закрыть окно" disabled={busy}>×</button></header><div className="status-content"><p>Ученики больше не смогут открыть <strong>«{assignment.title}»</strong> и отправить ответы.</p><div className="status-warning"><span>i</span><p>Задание и уже полученные результаты сохранятся. Его можно будет снова открыть в любой момент.</p></div><footer><button className="secondary" onClick={onClose} disabled={busy}>Отмена</button><button className="status-confirm" onClick={onConfirm} disabled={busy}>{busy ? "Закрываем…" : "Закрыть задание"}</button></footer></div></section></div>;
 }
@@ -402,9 +426,9 @@ function Stat({ value, label }: { value: number; label: string }) { return <div 
 
 function Students({ students, submissions, onOpen }: { students: Student[]; submissions: number; onOpen: (student: Student) => void }) { const [currentTime] = useState(() => Date.now()); return <div className="page-stack"><section className="stats-row"><Stat value={students.length} label="Учеников" /><Stat value={submissions} label="Всего попыток" /><Stat value={students.filter(item => currentTime - item.lastSubmittedAt < 86400000).length} label="Активны сегодня" /></section><section className="section-block large"><div className="section-heading"><div><h3>Ученики</h3><p>Откройте карточку, чтобы увидеть историю и динамику результатов</p></div></div>{students.length ? <div className="student-table"><div className="table-head"><span>УЧЕНИК</span><span>ЗАДАНИЙ</span><span>СРЕДНИЙ РЕЗУЛЬТАТ</span></div>{students.map((item, index) => <button type="button" className="student-row" key={item.key} onClick={() => onOpen(item)} aria-label={`Открыть результаты ученика ${item.name}`}><span className={`student ${["purple", "coral", "blue", "mint"][index % 4]}`}>{initials(item.name)}</span><span className="student-row-name"><strong>{item.name}</strong><small>{item.code ? `Код: ${item.code}` : "Без кода"}</small></span><span className="student-row-count"><b>{item.assignmentsCompleted}</b><small>{item.attempts} попыток</small></span><b>{item.maxScore ? `${scorePercent(item.score, item.maxScore)}%` : "—"}</b></button>)}</div> : <div className="empty-inline"><span>♙</span><div><strong>Пока нет учеников</strong><p>Они появятся здесь после отправки задания.</p></div></div>}</section></div>; }
 
-function StudentDetailModal({ student, detail, loading, error, onOpenAttempt, onClose }: { student: Student; detail: StudentDetail | null; loading: boolean; error: string; onOpenAttempt: (attempt: StudentHistory) => void; onClose: () => void }) {
+function StudentDetailModal({ student, detail, loading, error, onOpenAttempt, onDelete, onClose }: { student: Student; detail: StudentDetail | null; loading: boolean; error: string; onOpenAttempt: (attempt: StudentHistory) => void; onDelete: () => void; onClose: () => void }) {
   const profile = detail?.student ?? student;
-  return <div className="modal-backdrop"><section className="modal student-detail-modal" role="dialog" aria-modal="true" aria-labelledby="student-detail-title"><header><div><span className="modal-step">КАРТОЧКА УЧЕНИКА</span><h2 id="student-detail-title">{profile.name}</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><div className="student-detail-content">{loading ? <div className="student-profile-loading" role="status">Собираем историю результатов…</div> : error ? <div className="form-error">{error}</div> : detail ? <><div className="student-profile-identity"><span className="student mint">{initials(detail.student.name)}</span><div><strong>{detail.student.name}</strong><small>{detail.student.code ? `Код ученика: ${detail.student.code}` : "Код не указан — история объединяется по имени"}</small></div></div><div className="student-profile-stats"><div><small>ЗАДАНИЙ</small><strong>{detail.student.assignmentsCompleted}</strong></div><div><small>ПОПЫТОК</small><strong>{detail.student.attempts}</strong></div><div><small>СРЕДНИЙ РЕЗУЛЬТАТ</small><strong>{detail.student.averagePercent}%</strong></div><div><small>ПОСЛЕДНЯЯ АКТИВНОСТЬ</small><strong>{new Date(detail.student.lastSubmittedAt).toLocaleDateString("ru-RU")}</strong></div></div>{!detail.student.code && <div className="student-profile-warning">Для более точной истории используйте один постоянный код ученика во всех заданиях.</div>}<section className="student-trend"><div><span>ДИНАМИКА</span><h3>Последние результаты</h3></div><StudentTrendChart items={detail.trend} /></section><section className="student-history"><div><span>ИСТОРИЯ</span><h3>Все попытки</h3></div>{detail.history.map(item => <button type="button" className="student-history-item" key={item.submissionId} onClick={() => onOpenAttempt(item)} aria-label={`Открыть разбор попытки ${item.attemptNumber} задания «${item.title}»`}><div><strong>{item.title}</strong><small>{item.subject} · {item.groupName} · {new Date(item.submittedAt).toLocaleString("ru-RU")}</small><small>Попытка {item.attemptNumber}{item.maxAttempts === null ? " · без ограничений" : ` из ${item.maxAttempts}`} · Автор: {item.ownerName}</small></div><span className={`student-history-score ${item.status === "review" ? "pending" : item.percent >= 70 ? "good" : "low"}`}><b>{item.score}/{item.maxScore}</b><small>{item.percent}%</small><em>Разбор →</em></span></button>)}</section></> : null}</div><footer><button className="primary" onClick={onClose}>Закрыть</button></footer></section></div>;
+  return <div className="modal-backdrop"><section className="modal student-detail-modal" role="dialog" aria-modal="true" aria-labelledby="student-detail-title"><header><div><span className="modal-step">КАРТОЧКА УЧЕНИКА</span><h2 id="student-detail-title">{profile.name}</h2></div><button className="close" onClick={onClose} aria-label="Закрыть">×</button></header><div className="student-detail-content">{loading ? <div className="student-profile-loading" role="status">Собираем историю результатов…</div> : error ? <div className="form-error">{error}</div> : detail ? <><div className="student-profile-identity"><span className="student mint">{initials(detail.student.name)}</span><div><strong>{detail.student.name}</strong><small>{detail.student.code ? `Код ученика: ${detail.student.code}` : "Код не указан — история объединяется по имени"}</small></div></div><div className="student-profile-stats"><div><small>ЗАДАНИЙ</small><strong>{detail.student.assignmentsCompleted}</strong></div><div><small>ПОПЫТОК</small><strong>{detail.student.attempts}</strong></div><div><small>СРЕДНИЙ РЕЗУЛЬТАТ</small><strong>{detail.student.averagePercent}%</strong></div><div><small>ПОСЛЕДНЯЯ АКТИВНОСТЬ</small><strong>{new Date(detail.student.lastSubmittedAt).toLocaleDateString("ru-RU")}</strong></div></div>{!detail.student.code && <div className="student-profile-warning">Для более точной истории используйте один постоянный код ученика во всех заданиях.</div>}<section className="student-trend"><div><span>ДИНАМИКА</span><h3>Последние результаты</h3></div><StudentTrendChart items={detail.trend} /></section><section className="student-history"><div><span>ИСТОРИЯ</span><h3>Все попытки</h3></div>{detail.history.map(item => <button type="button" className="student-history-item" key={item.submissionId} onClick={() => onOpenAttempt(item)} aria-label={`Открыть разбор попытки ${item.attemptNumber} задания «${item.title}»`}><div><strong>{item.title}</strong><small>{item.subject} · {item.groupName} · {new Date(item.submittedAt).toLocaleString("ru-RU")}</small><small>Попытка {item.attemptNumber}{item.maxAttempts === null ? " · без ограничений" : ` из ${item.maxAttempts}`} · Автор: {item.ownerName}</small></div><span className={`student-history-score ${item.status === "review" ? "pending" : item.percent >= 70 ? "good" : "low"}`}><b>{item.score}/{item.maxScore}</b><small>{item.percent}%</small><em>Разбор →</em></span></button>)}</section></> : null}</div><footer><button className="secondary-danger" onClick={onDelete} disabled={loading || Boolean(error)}>Удалить ученика</button><button className="primary" onClick={onClose}>Закрыть</button></footer></section></div>;
 }
 
 function StudentTrendChart({ items }: { items: StudentDetail["trend"] }) {
