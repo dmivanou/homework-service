@@ -9,6 +9,7 @@ import {
   studentIdentity,
   validStudentIdentity,
 } from "../lib/students.ts";
+import { hashResumeToken, newResumeToken, validResumeToken } from "../lib/drafts.ts";
 
 const root = new URL("../", import.meta.url);
 const migrationRoot = new URL("drizzle/", root);
@@ -82,6 +83,72 @@ test("normalizes stable student identities and formats attempt statistics", () =
   assert.equal(attemptsLabel(1), "1 попытка");
   assert.equal(attemptsLabel(2), "2 попытки");
   assert.equal(attemptsLabel(5), "5 попыток");
+});
+
+test("creates opaque resume tokens and stores only stable hashes", async () => {
+  const token = newResumeToken();
+  assert.equal(validResumeToken(token), true);
+  assert.equal(validResumeToken("too-short"), false);
+  assert.equal(validResumeToken(`${token}00`), false);
+  const hash = await hashResumeToken(token);
+  assert.match(hash, /^[a-f0-9]{64}$/u);
+  assert.notEqual(hash, token);
+  assert.equal(await hashResumeToken(token), hash);
+});
+
+test("persists one resumable draft per assignment and student without consuming an attempt", async () => {
+  const database = new DatabaseSync(":memory:");
+  database.exec("PRAGMA foreign_keys = ON");
+
+  try {
+    for (const name of await migrationFiles()) await applyMigration(database, name);
+    database.prepare(`
+      INSERT INTO teachers (id, email, name, password_hash, password_salt, created_at, role)
+      VALUES ('teacher-draft', 'draft@example.test', 'Draft Teacher', 'hash', 'salt', 1, 'teacher')
+    `).run();
+    database.prepare(`
+      INSERT INTO assignments
+        (id, teacher_id, public_token, title, subject, group_name, due_at, status, created_at, instructions_text)
+      VALUES ('assignment-draft', 'teacher-draft', 'draft-token', 'Draft task', 'English', 'A1', NULL, 'active', 1, '')
+    `).run();
+    const resumeTokenHash = await hashResumeToken(newResumeToken());
+    database.prepare(`
+      INSERT INTO submission_drafts
+        (id, assignment_id, student_name, student_code, student_key, attempt_id,
+         resume_token_hash, answers_json, current_question_index, created_at, updated_at)
+      VALUES ('draft-1', 'assignment-draft', 'Test Student', 'student-1', 'code:student-1',
+        'attempt-1', ?, '{"question-1":"B"}', 4, 10, 20)
+    `).run(resumeTokenHash);
+
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM submissions").get().count, 0);
+    assert.deepEqual(
+      { ...database.prepare("SELECT answers_json AS answers, current_question_index AS currentIndex FROM submission_drafts").get() },
+      { answers: '{"question-1":"B"}', currentIndex: 4 },
+    );
+    assert.throws(
+      () => database.prepare(`
+        INSERT INTO submission_drafts
+          (id, assignment_id, student_name, student_code, student_key, attempt_id,
+           resume_token_hash, answers_json, current_question_index, created_at, updated_at)
+        VALUES ('draft-duplicate', 'assignment-draft', 'Renamed Student', 'student-1', 'code:student-1',
+          'attempt-2', 'another-hash', '{}', 0, 30, 30)
+      `).run(),
+      /UNIQUE constraint failed: submission_drafts\.assignment_id, submission_drafts\.student_key/u,
+    );
+
+    const indexes = new Set(
+      database.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map(row => row.name),
+    );
+    assert.ok(indexes.has("idx_submission_drafts_assignment_student"));
+    assert.ok(indexes.has("idx_submission_drafts_resume_token"));
+    assert.ok(indexes.has("idx_submission_drafts_updated_at"));
+
+    database.prepare("DELETE FROM assignments WHERE id = 'assignment-draft'").run();
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM submission_drafts").get().count, 0);
+    assert.deepEqual(database.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    database.close();
+  }
 });
 
 test("migrates legacy submissions without data loss and enforces attempt invariants", async () => {
@@ -292,7 +359,8 @@ test("keeps attempt and student-profile APIs protected and public payloads answe
     assignmentDetailRoute,
     studentUi,
     teacherUi,
-    migration,
+    attemptsMigration,
+    draftsMigration,
   ] = await Promise.all([
     readFile(new URL("app/api/public/assignments/[token]/route.ts", root), "utf8"),
     readFile(new URL("app/api/public/assignments/[token]/attempts/route.ts", root), "utf8"),
@@ -303,6 +371,7 @@ test("keeps attempt and student-profile APIs protected and public payloads answe
     readFile(new URL("app/components/StudentAssignment.tsx", root), "utf8"),
     readFile(new URL("app/page.tsx", root), "utf8"),
     readFile(new URL("drizzle/0005_amazing_naoko.sql", root), "utf8"),
+    readFile(new URL("drizzle/0006_supreme_praxagora.sql", root), "utf8"),
   ]);
 
   assert.doesNotMatch(publicAssignment, /correct_answer|correctAnswer/u);
@@ -315,10 +384,16 @@ test("keeps attempt and student-profile APIs protected and public payloads answe
   }
   assert.match(attemptsRoute, /COUNT\(\*\) AS attempts[\s\S]*student_key = \?/u);
   assert.match(attemptsRoute, /ATTEMPT_LIMIT_REACHED/u);
+  assert.match(attemptsRoute, /export async function PATCH/u);
+  assert.match(attemptsRoute, /hashResumeToken/u);
+  assert.match(attemptsRoute, /INSERT INTO submission_drafts/u);
+  assert.match(attemptsRoute, /UPDATE submission_drafts SET answers_json/u);
+  assert.doesNotMatch(attemptsRoute, /correct_answer|correctAnswer/u);
   assert.match(submitRoute, /idempotency_key = \?/u);
   assert.match(submitRoute, /priorSubmission[\s\S]*existingResponse/u);
   assert.match(submitRoute, /COALESCE\(\(SELECT MAX\(attempt_number\)/u);
   assert.match(submitRoute, /INSERT INTO submissions[\s\S]*idempotency_key/u);
+  assert.match(submitRoute, /DELETE FROM submission_drafts/u);
 
   for (const route of [studentsRoute, studentDetailRoute, assignmentDetailRoute]) {
     assert.match(route, /getTeacher\(request\)/u);
@@ -334,6 +409,12 @@ test("keeps attempt and student-profile APIs protected and public payloads answe
   assert.match(studentUi, /crypto\.randomUUID\(\)/u);
   assert.match(studentUi, /\/attempts/u);
   assert.match(studentUi, /attemptId/u);
+  assert.match(studentUi, /resumeToken/u);
+  assert.match(studentUi, /method: "PATCH"/u);
+  assert.match(studentUi, /keepalive: true/u);
+  assert.match(studentUi, /Пропустить →/u);
+  assert.match(studentUi, /К пропущенным/u);
+  assert.match(studentUi, /Черновик сохраняется автоматически/u);
   assert.match(studentUi, /Пройти ещё раз/u);
   assert.match(studentUi, /required=\{assignment\.maxAttempts !== null\}/u);
   assert.match(teacherUi, /\/api\/students\/detail\?key=/u);
@@ -345,7 +426,10 @@ test("keeps attempt and student-profile APIs protected and public payloads answe
   assert.match(teacherUi, /useState<string \| null>\(focusedSubmissionId\)/u);
   assert.match(teacherUi, /Попытки и пересдачи/u);
 
-  assert.match(migration, /CREATE TRIGGER `enforce_submission_attempt_limit`/u);
-  assert.match(migration, /RAISE\(ABORT, 'attempt_limit_reached'\)/u);
-  assert.match(migration, /CREATE UNIQUE INDEX `idx_submissions_assignment_idempotency`/u);
+  assert.match(attemptsMigration, /CREATE TRIGGER `enforce_submission_attempt_limit`/u);
+  assert.match(attemptsMigration, /RAISE\(ABORT, 'attempt_limit_reached'\)/u);
+  assert.match(attemptsMigration, /CREATE UNIQUE INDEX `idx_submissions_assignment_idempotency`/u);
+  assert.match(draftsMigration, /CREATE TABLE `submission_drafts`/u);
+  assert.match(draftsMigration, /CREATE UNIQUE INDEX `idx_submission_drafts_assignment_student`/u);
+  assert.match(draftsMigration, /CREATE UNIQUE INDEX `idx_submission_drafts_resume_token`/u);
 });

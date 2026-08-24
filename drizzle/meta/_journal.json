@@ -43,6 +43,13 @@
       "when": 1787301513584,
       "tag": "0005_amazing_naoko",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1787547067735,
+      "tag": "0006_supreme_praxagora",
+      "breakpoints": true
     }
   ]
 }

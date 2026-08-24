@@ -175,6 +175,23 @@ test("reads all columns when a three-column card prints a space before the dot",
   assert.ok(result.questions.some(question => question.prompt.includes("COLLOCATIONS")));
 });
 
+test("keeps a complete three-column revision route when PDF splits its headings", () => {
+  const splitHeader = () => [
+    line("PREPOSITIONS", { y: 500, runs: [run("PREPOSITIONS", 0)] }),
+    line("ARTICLES", { y: 499, runs: [run("ARTICLES", 220)] }),
+    line("COLLOCATIONS", { y: 498, runs: [run("COLLOCATIONS", 440)] }),
+  ];
+  const practice = ["CARD 8", ...splitHeader(), threeColumnRow(["wait ... noon", "it is ... shame", "make ... choice"], { number: "1." })];
+  const keys = ["CARD 8", ...splitHeader(), threeColumnRow(["wait until noon", "it is a shame", "make a choice"], { bold: true, number: "1." })];
+
+  const result = __importPdfPairFromLinesForTest(practice, keys, "neutral-cards.pdf");
+
+  assert.equal(result.format, "REVISION 3-COLUMN");
+  assert.equal(result.questions.length, 3);
+  assert.deepEqual(result.questions.map(question => question.correctAnswer), ["until", "a", "a"]);
+  assert.equal(result.questions.some(question => question.needsReview), false);
+});
+
 test("parses ARTICLES ODD corrections and keeps unchanged sentences as OK", () => {
   const practice = [
     "ARTICLES ODD",

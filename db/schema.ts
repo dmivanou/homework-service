@@ -116,6 +116,24 @@ export const submissions = sqliteTable("submissions", {
   uniqueIndex("idx_submissions_assignment_idempotency").on(table.assignmentId, table.idempotencyKey),
 ]);
 
+export const submissionDrafts = sqliteTable("submission_drafts", {
+  id: text("id").primaryKey(),
+  assignmentId: text("assignment_id").notNull().references(() => assignments.id, { onDelete: "cascade" }),
+  studentName: text("student_name").notNull(),
+  studentCode: text("student_code"),
+  studentKey: text("student_key").notNull(),
+  attemptId: text("attempt_id").notNull(),
+  resumeTokenHash: text("resume_token_hash").notNull(),
+  answersJson: text("answers_json").notNull().default("{}"),
+  currentQuestionIndex: integer("current_question_index").notNull().default(0),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+}, (table) => [
+  uniqueIndex("idx_submission_drafts_assignment_student").on(table.assignmentId, table.studentKey),
+  uniqueIndex("idx_submission_drafts_resume_token").on(table.resumeTokenHash),
+  index("idx_submission_drafts_updated_at").on(table.updatedAt),
+]);
+
 export const answers = sqliteTable("answers", {
   id: text("id").primaryKey(),
   submissionId: text("submission_id").notNull().references(() => submissions.id, { onDelete: "cascade" }),

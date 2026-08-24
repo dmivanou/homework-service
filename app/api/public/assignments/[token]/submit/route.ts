@@ -1,11 +1,12 @@
 import { getD1 } from "@/db";
 import { cleanText, error, json, readJson, sameOrigin } from "@/lib/api";
+import { hashResumeToken, validResumeToken } from "@/lib/drafts";
 import { gradeAnswer, normalizeTestOption } from "@/lib/grading";
 import { uniqueOptions } from "@/lib/questions";
 import { studentIdentity } from "@/lib/students";
 
 type Context = { params: Promise<{ token: string }> };
-type Body = { studentName?: string; studentCode?: string; attemptId?: string; answers?: Array<{ questionId?: string; text?: string }> };
+type Body = { studentName?: string; studentCode?: string; attemptId?: string; resumeToken?: string; answers?: Array<{ questionId?: string; text?: string }> };
 type AssignmentRow = { id: string; status: string; due_at: number | null; max_attempts: number | null };
 type QuestionRow = { id: string; type: "test" | "text"; correct_answer: string; options_json: string; accepted_answers_json: string; points: number };
 type ExistingSubmission = { id: string; student_key: string | null; score: number; max_score: number; status: "graded" | "review"; attempt_number: number };
@@ -73,9 +74,18 @@ export async function POST(request: Request, context: Context) {
   const priorSubmission = submittedAttemptId ? await existingSubmission(d1, assignment.id, idempotencyKey) : null;
   if (priorSubmission) {
     if (priorSubmission.student_key !== studentKey) return error("Эта попытка принадлежит другому ученику", 409);
+    await d1.prepare("DELETE FROM submission_drafts WHERE assignment_id = ? AND student_key = ?").bind(assignment.id, studentKey).run();
     return existingResponse(d1, priorSubmission, assignment.max_attempts);
   }
-
+  const resumeToken = cleanText(body?.resumeToken, 100);
+  if (resumeToken) {
+    if (!validResumeToken(resumeToken)) return error("Сохранённый черновик не найден", 409);
+    const resumeTokenHash = await hashResumeToken(resumeToken);
+    const draft = await d1.prepare("SELECT student_key, attempt_id FROM submission_drafts WHERE assignment_id = ? AND resume_token_hash = ? LIMIT 1")
+      .bind(assignment.id, resumeTokenHash)
+      .first<{ student_key: string; attempt_id: string }>();
+    if (!draft || draft.student_key !== studentKey || (submittedAttemptId && draft.attempt_id !== submittedAttemptId)) return error("Этот черновик принадлежит другой попытке", 409);
+  }
   if (assignment.status !== "active") return error("Задание не найдено или уже закрыто", 404);
   if (assignment.due_at !== null && assignment.due_at <= Date.now()) {
     await d1.prepare("UPDATE assignments SET status = 'closed' WHERE id = ? AND status = 'active'").bind(assignment.id).run();
@@ -124,6 +134,7 @@ export async function POST(request: Request, context: Context) {
           ?, ?, ?, 'graded', ?
       `).bind(submissionId, assignment.id, studentName, studentCode, studentKey, assignment.id, studentKey, idempotencyKey, score, maxScore, Date.now()),
       ...answerChunks.map(rows => insertAnswers.bind(submissionId, JSON.stringify(rows), submissionId)),
+      d1.prepare("DELETE FROM submission_drafts WHERE assignment_id = ? AND student_key = ?").bind(assignment.id, studentKey),
     ]);
   } catch (cause) {
     const replay = await existingSubmission(d1, assignment.id, idempotencyKey);

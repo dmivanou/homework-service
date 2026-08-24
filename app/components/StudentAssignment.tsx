@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { pointsLabel } from "@/lib/questions";
 import { attemptsLabel } from "@/lib/students";
 
@@ -10,6 +10,10 @@ type Material = { id: string; filename: string; contentType: string; size: numbe
 type Assignment = { id: string; title: string; subject: string; groupName: string; instructionsText: string; materials: Material[]; dueAt: number | null; maxAttempts: number | null; questions: Question[] };
 type Submission = { id: string; score: number; maxScore: number; status: "graded"; attemptNumber: number; maxAttempts: number | null; attemptsRemaining: number | null; answers: Array<{ questionId: string; status: "correct" | "incorrect"; score: number; confidence: number; feedback: string }> };
 type AttemptAvailability = { attemptsUsed: number; attemptsRemaining: number | null; maxAttempts: number | null; nextAttempt: number };
+type SavedDraft = { resumeToken: string; attemptId: string; studentName: string; studentCode: string; answers: Record<string, string>; currentQuestionIndex: number; updatedAt: number };
+type AttemptResponse = AttemptAvailability & { draft: SavedDraft };
+
+const draftStorageKey = (token: string) => `proveryai:draft:${token}`;
 
 export function StudentAssignment({ token }: { token: string }) {
   const [assignment, setAssignment] = useState<Assignment | null>(null);
@@ -20,10 +24,13 @@ export function StudentAssignment({ token }: { token: string }) {
   const [studentName, setStudentName] = useState("");
   const [studentCode, setStudentCode] = useState("");
   const [attemptId, setAttemptId] = useState(() => crypto.randomUUID());
+  const [resumeToken, setResumeToken] = useState("");
   const [availability, setAvailability] = useState<AttemptAvailability | null>(null);
   const [submission, setSubmission] = useState<Submission | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const resumeCheckToken = useRef("");
+  const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [message, setMessage] = useState("");
 
   useEffect(() => {
@@ -32,6 +39,47 @@ export function StudentAssignment({ token }: { token: string }) {
       .catch(error => setMessage(error.message || "Задание не найдено"))
       .finally(() => setLoading(false));
   }, [token]);
+
+  const applyDraft = useCallback((data: AttemptResponse) => {
+    if (!assignment) return;
+    const restoredAnswers = data.draft.answers ?? {};
+    const restoredOptions = Object.fromEntries(assignment.questions.flatMap(question => {
+      if (question.type !== "test") return [];
+      const selected = question.options.findIndex(option => option === restoredAnswers[question.id]);
+      return selected >= 0 ? [[question.id, selected]] : [];
+    }));
+    setAvailability({ attemptsUsed: data.attemptsUsed, attemptsRemaining: data.attemptsRemaining, maxAttempts: data.maxAttempts, nextAttempt: data.nextAttempt });
+    setStudentName(data.draft.studentName);
+    setStudentCode(data.draft.studentCode);
+    setAttemptId(data.draft.attemptId);
+    setResumeToken(data.draft.resumeToken);
+    setAnswers(restoredAnswers);
+    setSelectedOptions(restoredOptions);
+    setCurrentQuestionIndex(Math.max(0, Math.min(data.draft.currentQuestionIndex, Math.max(0, assignment.questions.length - 1))));
+    localStorage.setItem(draftStorageKey(token), data.draft.resumeToken);
+    setDraftStatus("saved");
+    setStarted(true);
+    window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: "smooth" }));
+  }, [assignment, token]);
+
+  useEffect(() => {
+    if (!assignment || resumeCheckToken.current === token || started || submission) return;
+    resumeCheckToken.current = token;
+    const savedToken = localStorage.getItem(draftStorageKey(token));
+    if (!savedToken) return;
+    fetch(`/api/public/assignments/${encodeURIComponent(token)}/attempts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ resumeToken: savedToken }),
+    }).then(async response => {
+      const data = await response.json();
+      if (!response.ok) {
+        if (data.code === "DRAFT_NOT_FOUND") localStorage.removeItem(draftStorageKey(token));
+        return;
+      }
+      applyDraft(data as AttemptResponse);
+    }).catch(() => undefined);
+  }, [applyDraft, assignment, started, submission, token]);
 
   const begin = async () => {
     if (!assignment) return;
@@ -47,15 +95,57 @@ export function StudentAssignment({ token }: { token: string }) {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
-      setAvailability(data);
-      setStarted(true);
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      applyDraft(data as AttemptResponse);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Не удалось начать задание");
     } finally {
       setBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (!assignment || !started || submission || !resumeToken) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setDraftStatus("saving");
+      fetch(`/api/public/assignments/${encodeURIComponent(token)}/attempts`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resumeToken,
+          currentQuestionIndex,
+          answers: assignment.questions.flatMap(question => (answers[question.id] ?? "").trim() ? [{ questionId: question.id, text: answers[question.id] }] : []),
+        }),
+        signal: controller.signal,
+      }).then(async response => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Не удалось сохранить черновик");
+        setDraftStatus("saved");
+      }).catch(error => {
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        setDraftStatus("error");
+      });
+    }, 450);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [answers, assignment, currentQuestionIndex, resumeToken, started, submission, token]);
+
+  useEffect(() => {
+    if (!assignment || !started || submission || !resumeToken) return;
+    const saveBeforeLeaving = () => {
+      void fetch(`/api/public/assignments/${encodeURIComponent(token)}/attempts`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resumeToken,
+          currentQuestionIndex,
+          answers: assignment.questions.flatMap(question => (answers[question.id] ?? "").trim() ? [{ questionId: question.id, text: answers[question.id] }] : []),
+        }),
+        keepalive: true,
+      });
+    };
+    window.addEventListener("pagehide", saveBeforeLeaving);
+    return () => window.removeEventListener("pagehide", saveBeforeLeaving);
+  }, [answers, assignment, currentQuestionIndex, resumeToken, started, submission, token]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -66,11 +156,14 @@ export function StudentAssignment({ token }: { token: string }) {
       const response = await fetch(`/api/public/assignments/${encodeURIComponent(token)}/submit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ studentName, studentCode, attemptId, answers: assignment.questions.map(question => ({ questionId: question.id, text: answers[question.id] ?? "" })) }),
+        body: JSON.stringify({ studentName, studentCode, attemptId, resumeToken, answers: assignment.questions.map(question => ({ questionId: question.id, text: answers[question.id] ?? "" })) }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
       setSubmission(data.submission);
+      localStorage.removeItem(draftStorageKey(token));
+      setResumeToken("");
+      setDraftStatus("idle");
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Не удалось отправить работу");
@@ -92,8 +185,9 @@ export function StudentAssignment({ token }: { token: string }) {
     });
     setSubmission(null);
     setMessage("");
-    setStarted(true);
+    setStarted(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
+    window.setTimeout(() => void begin(), 0);
   };
 
   if (loading) return <StudentShell><div className="student-loading">Загружаем задание…</div></StudentShell>;
@@ -113,19 +207,19 @@ export function StudentAssignment({ token }: { token: string }) {
   const currentQuestion = assignment.questions[currentQuestionIndex];
   const answeredCount = assignment.questions.filter(question => (answers[question.id] ?? "").trim()).length;
   const currentAnswerReady = Boolean((answers[currentQuestion?.id] ?? "").trim());
+  const unansweredIndexes = assignment.questions.flatMap((question, index) => (answers[question.id] ?? "").trim() ? [] : [index]);
+  const unansweredCount = unansweredIndexes.length;
   const isLastQuestion = currentQuestionIndex === assignment.questions.length - 1;
   const moveToQuestion = (index: number) => {
     setCurrentQuestionIndex(Math.max(0, Math.min(index, assignment.questions.length - 1)));
     setMessage("");
     window.requestAnimationFrame(() => document.querySelector(".student-question")?.scrollIntoView({ behavior: "smooth", block: "start" }));
   };
-  const nextQuestion = () => {
-    if (!currentAnswerReady) { setMessage("Ответьте на текущий вопрос"); return; }
-    moveToQuestion(currentQuestionIndex + 1);
-  };
+  const nextQuestion = () => moveToQuestion(currentQuestionIndex + 1);
+  const firstOtherUnanswered = unansweredIndexes.find(index => index !== currentQuestionIndex);
   if (!currentQuestion) return <StudentShell><div className="result-screen"><div className="result-review">!</div><h2>В задании нет вопросов</h2></div></StudentShell>;
 
-  return <StudentShell><form className="student-assignment-form" onSubmit={submit}><div className="student-progress" role="status"><div><strong>Вопрос {currentQuestionIndex + 1} из {assignment.questions.length}</strong><span>Отвечено {answeredCount} · попытка {availability?.nextAttempt ?? 1}</span></div><i><span style={{ width: `${assignment.questions.length ? answeredCount / assignment.questions.length * 100 : 0}%` }} /></i></div><span className="assignment-label">{assignment.subject} · {assignment.groupName}</span><h1>{assignment.title}</h1><div className="student-questions"><section className="student-question" key={currentQuestion.id}><small>ВОПРОС {currentQuestionIndex + 1} · {currentQuestion.points} {pointsLabel(currentQuestion.points).toUpperCase()}</small><h3>{currentQuestion.prompt}</h3>{currentQuestion.type === "test" ? <div className="answer-options">{currentQuestion.options.map((option, optionIndex) => <label key={`${currentQuestion.id}-${optionIndex}`} className={selectedOptions[currentQuestion.id] === optionIndex ? "chosen" : ""}><input type="radio" name={currentQuestion.id} checked={selectedOptions[currentQuestion.id] === optionIndex} onChange={() => { setSelectedOptions(current => ({ ...current, [currentQuestion.id]: optionIndex })); setAnswers(current => ({ ...current, [currentQuestion.id]: option })); setMessage(""); }} /><span>{String.fromCharCode(65 + optionIndex)}</span>{option}</label>)}</div> : <label className="student-text"><textarea value={answers[currentQuestion.id] ?? ""} onChange={event => { setAnswers(current => ({ ...current, [currentQuestion.id]: event.target.value })); setMessage(""); }} maxLength={2000} placeholder="Напишите короткий ответ своими словами" /><span>{(answers[currentQuestion.id] ?? "").length}/2000</span></label>}</section></div>{message && <div className="form-error student-form-error">{message}</div>}<div className="student-navigation"><button type="button" className="secondary" onClick={() => moveToQuestion(currentQuestionIndex - 1)} disabled={currentQuestionIndex === 0}>← Назад</button>{isLastQuestion ? <button className="student-submit" disabled={busy || assignment.questions.some(question => !(answers[question.id] ?? "").trim())}>{busy ? "Отправляем…" : "Отправить работу →"}</button> : <button type="button" className="student-next" onClick={nextQuestion} disabled={!currentAnswerReady}>Далее →</button>}</div><p className="student-note">Ответы сохраняются в общей базе и доступны преподавателям.</p></form></StudentShell>;
+  return <StudentShell><form className="student-assignment-form" onSubmit={submit}><div className="student-progress" role="status"><div><strong>Вопрос {currentQuestionIndex + 1} из {assignment.questions.length}</strong><span>Отвечено {answeredCount} · пропущено {unansweredCount} · попытка {availability?.nextAttempt ?? 1}</span></div><i><span style={{ width: `${assignment.questions.length ? answeredCount / assignment.questions.length * 100 : 0}%` }} /></i></div><span className="assignment-label">{assignment.subject} · {assignment.groupName}</span><h1>{assignment.title}</h1><div className="student-questions"><section className="student-question" key={currentQuestion.id}><small>ВОПРОС {currentQuestionIndex + 1} · {currentQuestion.points} {pointsLabel(currentQuestion.points).toUpperCase()}</small><h3>{currentQuestion.prompt}</h3>{currentQuestion.type === "test" ? <div className="answer-options">{currentQuestion.options.map((option, optionIndex) => <label key={`${currentQuestion.id}-${optionIndex}`} className={selectedOptions[currentQuestion.id] === optionIndex ? "chosen" : ""}><input type="radio" name={currentQuestion.id} checked={selectedOptions[currentQuestion.id] === optionIndex} onChange={() => { setSelectedOptions(current => ({ ...current, [currentQuestion.id]: optionIndex })); setAnswers(current => ({ ...current, [currentQuestion.id]: option })); setMessage(""); }} /><span>{String.fromCharCode(65 + optionIndex)}</span>{option}</label>)}</div> : <label className="student-text"><textarea value={answers[currentQuestion.id] ?? ""} onChange={event => { setAnswers(current => ({ ...current, [currentQuestion.id]: event.target.value })); setMessage(""); }} maxLength={2000} placeholder="Напишите короткий ответ своими словами" /><span>{(answers[currentQuestion.id] ?? "").length}/2000</span></label>}</section></div>{message && <div className="form-error student-form-error">{message}</div>}<div className="student-navigation"><button type="button" className="secondary" onClick={() => moveToQuestion(currentQuestionIndex - 1)} disabled={currentQuestionIndex === 0}>← Назад</button>{isLastQuestion ? unansweredCount === 0 ? <button className="student-submit" disabled={busy}>{busy ? "Отправляем…" : "Отправить работу →"}</button> : firstOtherUnanswered !== undefined ? <button type="button" className="student-next" onClick={() => moveToQuestion(firstOtherUnanswered)}>К пропущенным ({unansweredCount}) →</button> : <button type="button" className="student-next" disabled>Остался 1 ответ</button> : <button type="button" className="student-next" onClick={nextQuestion}>{currentAnswerReady ? "Далее →" : "Пропустить →"}</button>}</div><p className={`student-note draft-${draftStatus}`}>{draftStatus === "saving" ? "Сохраняем черновик…" : draftStatus === "error" ? "Не удалось сохранить черновик. Проверьте интернет." : "Черновик сохраняется автоматически — можно вернуться позже."}</p></form></StudentShell>;
 }
 
 function StudentShell({ children }: { children: React.ReactNode }) {

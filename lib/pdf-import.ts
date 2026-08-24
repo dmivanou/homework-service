@@ -1136,14 +1136,10 @@ function parseInlineSlashOptionsPair(practice: PdfDocument, keys: PdfDocument, f
 type ColumnCardBlock = CardBlock & { column: number; columnTitle: string };
 
 function threeColumnCardBlocks(document: PdfDocument) {
-  const header = document.lines.find(line => /PREPOSITIONS/i.test(line.text) && /ARTICLES/i.test(line.text) && /COLLOCATIONS/i.test(line.text));
-  if (!header?.runs.length) return [];
-  const headerStarts = ["PREPOSITIONS", "ARTICLES", "COLLOCATIONS"].map(title => {
-    const run = header.runs.find(item => item.text.toUpperCase().includes(title));
-    return run?.x;
-  });
-  if (headerStarts.some(value => value === undefined)) return [];
-  const starts = headerStarts as number[];
+  const titles = ["PREPOSITIONS", "ARTICLES", "COLLOCATIONS"];
+  const headerStarts = titles.map(title => document.lines
+    .flatMap(line => line.runs)
+    .find(run => run.text.toUpperCase().includes(title))?.x);
   const itemStarts: number[] = [];
   for (const line of document.lines) {
     for (const run of line.runs) {
@@ -1152,8 +1148,10 @@ function threeColumnCardBlocks(document: PdfDocument) {
     }
   }
   itemStarts.sort((a, b) => a - b);
-  const boundaries = itemStarts.length >= 3 ? [itemStarts[1] - 10, itemStarts[2] - 10] : [starts[1] - 10, starts[2] - 10];
-  const titles = ["PREPOSITIONS", "ARTICLES", "COLLOCATIONS"];
+  const starts = headerStarts.every(value => value !== undefined) ? headerStarts as number[] : [];
+  if (itemStarts.length < 3 && starts.length < 3) return [];
+  const anchors = itemStarts.length >= 3 ? itemStarts : starts;
+  const boundaries = [anchors[1] - 10, anchors[2] - 10];
   const blocks: ColumnCardBlock[] = [];
   let card = 0;
   const current: Array<ColumnCardBlock | null> = [null, null, null];
@@ -1179,6 +1177,13 @@ function threeColumnCardBlocks(document: PdfDocument) {
     }
   }
   return blocks;
+}
+
+function isThreeColumnRevision(practice: PdfDocument, keys: PdfDocument) {
+  const lines = [...practice.lines, ...keys.lines];
+  const text = lines.map(line => line.text).join("\n").toUpperCase();
+  return ["PREPOSITIONS", "ARTICLES", "COLLOCATIONS"].every(title => text.includes(title))
+    && lines.some(line => /^\s*CARD\s+\d{1,3}\b/i.test(line.text));
 }
 
 function parseThreeColumnRevision(practice: PdfDocument, keys: PdfDocument, filename: string) {
@@ -2469,14 +2474,15 @@ function importPdfDocuments(practice: PdfDocument, keys: PdfDocument, filename: 
   // manual review), so a generic second pass would only manufacture duplicates.
   // Section parsers intentionally stay open to universal supplements because a
   // teacher may combine a familiar section with an unfamiliar one in one PDF.
+  const documentLines = [...practice.lines, ...keys.lines];
   const routes: Array<{ matches: boolean; parse: () => PdfImportResult; strict?: boolean; complete?: boolean }> = [
     { matches: weatherEnvironment && /\bADJECTIVES?\b/.test(text), parse: () => parseInlineSlashOptionsPair(practice, keys, filename, "WEATHER ADJECTIVES") },
     { matches: weatherEnvironment && /\bB7\s*-\s*B8\b/.test(text), parse: () => parseCommonWordPair(practice, keys, filename) },
     { matches: weatherEnvironment && /\bPREPOSITIONS?\b/.test(text), parse: () => parseSimpleDottedPair(practice, keys, filename, "WEATHER PREPOSITIONS") },
     { matches: weatherEnvironment && /\bARTICLES?\b/.test(text), parse: () => parseSimpleDottedPair(practice, keys, filename, "WEATHER ARTICLES") },
-    { matches: /PREPOSITIONS\s+S(?:\s*-\s*KEYS)?\b/i.test(text), parse: () => parsePrepositionsS(practice, keys), complete: true },
+    { matches: documentLines.some(line => /(?:^|\s)PREPOSITIONS\s+S(?:\s*-\s*KEYS)?\b/i.test(line.text)), parse: () => parsePrepositionsS(practice, keys), complete: true },
     { matches: /ТЕСТ-АНАЛОГ\s+РТ/i.test(text), parse: () => parseExamRt(practice, keys, filename), complete: true },
-    { matches: text.includes("PREPOSITIONS") && text.includes("ARTICLES") && text.includes("COLLOCATIONS") && text.includes("CARD 3"), parse: () => parseThreeColumnRevision(practice, keys, filename), complete: true },
+    { matches: isThreeColumnRevision(practice, keys), parse: () => parseThreeColumnRevision(practice, keys, filename), complete: true },
     { matches: text.includes("SOME SENTENCES CONTAIN A MISTAKE") && text.includes("ARTICLE"), parse: () => parseArticlesOdd(practice, keys, filename), complete: true },
     {
       matches: [...practice.lines, ...keys.lines].some(line => /^\s*[AА]7\s*[-–—]\s*[AА]8\b.*(?:MIXED\s+PRACTICE|REVISION)/iu.test(line.text)),
@@ -2493,6 +2499,15 @@ function importPdfDocuments(practice: PdfDocument, keys: PdfDocument, filename: 
     { matches: text.includes("QUESTIONS - PRACTICE") || text.includes("QUESTIONS - KEYS"), parse: () => parseQuestions(practice, keys), complete: true },
   ];
   const matchingRoutes = routes.filter(route => route.matches);
+  const completeRoute = matchingRoutes.find(route => route.complete || route.strict);
+  if (completeRoute) {
+    try { return sanitizeResult(completeRoute.parse()); }
+    catch (error) {
+      if (completeRoute.strict) throw error;
+      // A structurally recognized but damaged template may still be partly
+      // recoverable by the universal strategies below.
+    }
+  }
   if (matchingRoutes.length > 1) {
     const results: PdfImportResult[] = [];
     let strictError: unknown;
