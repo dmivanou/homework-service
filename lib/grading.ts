@@ -44,3 +44,10 @@ export function gradeAnswer(input: GradeInput) {
   if (best >= 0.78) return { status: "correct" as const, score: input.points, confidence: Math.round(best * 100), feedback: "Ответ автоматически сопоставлен с допустимой формулировкой." };
   return { status: "incorrect" as const, score: 0, confidence: Math.round(best * 100), feedback: "Ответ не совпал с эталоном или допустимыми вариантами." };
 }
+
+export function gradeSubmittedAnswer(input: GradeInput) {
+  if (!input.answer.trim()) {
+    return { status: "incorrect" as const, score: 0, confidence: 100, feedback: "Ответ не дан." };
+  }
+  return gradeAnswer(input);
+}

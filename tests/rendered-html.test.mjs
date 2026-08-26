@@ -70,7 +70,8 @@ test("includes shared workspace, universal PDF and student selection safeguards"
   assert.match(studentUi, /Памятка перед тестом/);
   assert.match(teacherUi, /Ответ пропущен — укажите вручную/);
   assert.match(teacherUi, /Выберите правильный вариант/);
-  assert.match(teacherUi, /disabled=\{!importedQuestionValid\(editingQuestion\)\}/);
+  assert.match(teacherUi, /disabled=\{!importedQuestionFieldsValid\(question\)\}/);
+  assert.match(teacherUi, /import-review-worklist/);
   assert.match(pdfImport, /parseGenericPair/);
   assert.match(pdfImport, /повторяющихся вариантов удалено автоматически/);
   assert.match(config, /"binding": "MATERIALS"/);
