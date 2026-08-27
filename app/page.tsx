@@ -18,8 +18,32 @@ type Student = { key: string; name: string; code: string | null; attempts: numbe
 type StudentHistory = { submissionId: string; assignmentId: string; title: string; subject: string; groupName: string; ownerName: string; score: number; maxScore: number; percent: number; status: "graded" | "review"; submittedAt: number; attemptNumber: number; maxAttempts: number | null };
 type StudentDetail = { student: Student & { averagePercent: number }; trend: Array<{ submissionId: string; assignmentId: string; title: string; submittedAt: number; percent: number }>; history: StudentHistory[] };
 
+class ConnectionError extends Error {
+  constructor(message: string, cause: unknown) {
+    super(message, { cause });
+    this.name = "ConnectionError";
+  }
+}
+
+function connectionErrorMessage() {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return "Нет подключения к интернету. Проверьте сеть и повторите вход.";
+  }
+  return "Не удалось связаться с сервером. Подождите несколько секунд и повторите вход.";
+}
+
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, { ...init, headers: { "Content-Type": "application/json", ...init?.headers } });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...init,
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", ...init?.headers },
+    });
+  } catch (error) {
+    throw new ConnectionError(connectionErrorMessage(), error);
+  }
   const data = await response.json().catch(() => ({})) as T & { error?: string };
   if (!response.ok) throw new Error(data.error || "Не удалось выполнить запрос");
   return data;
@@ -77,7 +101,7 @@ export default function Home() {
     };
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
-      navigator.serviceWorker.register("/sw.js?v=22", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => undefined);
+      navigator.serviceWorker.register("/sw.js?v=23", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => undefined);
     }
     api<{ user: User }>("/api/auth/me").then(data => { setUser(data.user); return loadData(); }).catch(() => undefined).finally(() => setAuthLoading(false));
     const onInstall = (event: Event) => { event.preventDefault(); setInstallEvent(event); };
@@ -386,9 +410,10 @@ function CloseAssignmentModal({ assignment, busy, onClose, onConfirm }: { assign
 }
 
 function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) => void }) {
-  const [mode, setMode] = useState<"register" | "login">("login"); const [name, setName] = useState(""); const [email, setEmail] = useState(""); const [password, setPassword] = useState(""); const [message, setMessage] = useState(""); const [busy, setBusy] = useState(false);
-  const submit = async (event: FormEvent) => { event.preventDefault(); setBusy(true); setMessage(""); try { const data = await api<{ user: User }>(`/api/auth/${mode}`, { method: "POST", body: JSON.stringify({ name, email, password }) }); onAuthenticated(data.user); } catch (error) { const text = error instanceof Error ? error.message : "Не удалось войти"; setMessage(text); if (text.includes("уже зарегистрирован")) setMode("login"); } finally { setBusy(false); } };
-  return <main className="auth-page"><section className="auth-story"><div className="brand auth-brand"><span className="brand-mark">п</span><span>Проверяй</span></div><div><span className="ai-pill">ДЛЯ ПРЕПОДАВАТЕЛЯ</span><h1>Домашние задания<br />без рутины</h1><p>Создавайте задания, делитесь одной ссылкой и просто отслеживайте готовые результаты.</p></div><div className="auth-proof"><strong>✓</strong><span>Все ответы проверяются автоматически<br /><small>Данные хранятся в общей защищённой базе</small></span></div></section><section className="auth-panel"><form onSubmit={submit}><span className="modal-step">{mode === "register" ? "ПЕРВЫЙ ЗАПУСК" : "СНОВА ЗДРАВСТВУЙТЕ"}</span><h2>{mode === "register" ? "Создайте аккаунт" : "Войдите в аккаунт"}</h2><p>{mode === "register" ? "Первый аккаунт станет владельцем приложения." : "Используйте данные преподавателя."}</p>{mode === "register" && <label>Имя<input value={name} onChange={event => setName(event.target.value)} placeholder="Светлана" autoComplete="name" /></label>}<label>Email<input type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="teacher@example.com" autoComplete="email" /></label><label>Пароль<input type="password" minLength={8} value={password} onChange={event => setPassword(event.target.value)} placeholder="Минимум 8 символов" autoComplete={mode === "register" ? "new-password" : "current-password"} /></label>{message && <div className="form-error">{message}</div>}<button className="primary auth-submit" disabled={busy}>{busy ? "Подождите…" : mode === "register" ? "Создать аккаунт →" : "Войти →"}</button><button type="button" className="auth-switch" onClick={() => { setMode(mode === "register" ? "login" : "register"); setMessage(""); }}>{mode === "register" ? "Аккаунт уже есть? Войти" : "Первый запуск? Создать владельца"}</button>{mode === "login" && <p className="forgot-note">Забыли пароль? Попросите администратора создать одноразовую ссылку восстановления.</p>}</form></section></main>;
+  const [mode, setMode] = useState<"register" | "login">("login"); const [name, setName] = useState(""); const [email, setEmail] = useState(""); const [password, setPassword] = useState(""); const [message, setMessage] = useState(""); const [retryConnection, setRetryConnection] = useState(false); const [busy, setBusy] = useState(false);
+  useEffect(() => { const onOnline = () => { if (retryConnection) setMessage("Соединение восстановлено. Повторите вход."); }; window.addEventListener("online", onOnline); return () => window.removeEventListener("online", onOnline); }, [retryConnection]);
+  const submit = async (event: FormEvent) => { event.preventDefault(); setBusy(true); setMessage(""); setRetryConnection(false); try { const data = await api<{ user: User }>(`/api/auth/${mode}`, { method: "POST", body: JSON.stringify({ name, email, password }) }); onAuthenticated(data.user); } catch (error) { const text = error instanceof Error ? error.message : "Не удалось войти"; setMessage(text); setRetryConnection(error instanceof ConnectionError); if (text.includes("уже зарегистрирован")) setMode("login"); } finally { setBusy(false); } };
+  return <main className="auth-page"><section className="auth-story"><div className="brand auth-brand"><span className="brand-mark">п</span><span>Проверяй</span></div><div><span className="ai-pill">ДЛЯ ПРЕПОДАВАТЕЛЯ</span><h1>Домашние задания<br />без рутины</h1><p>Создавайте задания, делитесь одной ссылкой и просто отслеживайте готовые результаты.</p></div><div className="auth-proof"><strong>✓</strong><span>Все ответы проверяются автоматически<br /><small>Данные хранятся в общей защищённой базе</small></span></div></section><section className="auth-panel"><form onSubmit={submit}><span className="modal-step">{mode === "register" ? "ПЕРВЫЙ ЗАПУСК" : "СНОВА ЗДРАВСТВУЙТЕ"}</span><h2>{mode === "register" ? "Создайте аккаунт" : "Войдите в аккаунт"}</h2><p>{mode === "register" ? "Первый аккаунт станет владельцем приложения." : "Используйте данные преподавателя."}</p>{mode === "register" && <label>Имя<input value={name} onChange={event => setName(event.target.value)} placeholder="Светлана" autoComplete="name" /></label>}<label>Email<input type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="teacher@example.com" autoComplete="email" /></label><label>Пароль<input type="password" minLength={8} value={password} onChange={event => setPassword(event.target.value)} placeholder="Минимум 8 символов" autoComplete={mode === "register" ? "new-password" : "current-password"} /></label>{message && <div className="form-error" role="alert" aria-live="polite">{message}</div>}<button className="primary auth-submit" disabled={busy}>{busy ? "Подождите…" : mode === "register" ? "Создать аккаунт →" : retryConnection ? "Повторить вход →" : "Войти →"}</button><button type="button" className="auth-switch" onClick={() => { setMode(mode === "register" ? "login" : "register"); setMessage(""); setRetryConnection(false); }}>{mode === "register" ? "Аккаунт уже есть? Войти" : "Первый запуск? Создать владельца"}</button>{mode === "login" && <p className="forgot-note">Забыли пароль? Попросите администратора создать одноразовую ссылку восстановления.</p>}</form></section></main>;
 }
 
 function NavButton({ active, onClick, icon, label, badge }: { active: boolean; onClick: () => void; icon: string; label: string; badge?: number }) { return <button className={`nav-item ${active ? "active" : ""}`} onClick={onClick}><NavIcon>{icon}</NavIcon>{label}{badge ? <b>{badge}</b> : null}</button>; }

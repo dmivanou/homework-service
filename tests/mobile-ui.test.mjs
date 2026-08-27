@@ -45,3 +45,15 @@ test("keeps the service worker registration and cache versions aligned", async (
   assert.ok(cacheVersion, "service worker cache version is missing");
   assert.equal(registrationVersion, cacheVersion);
 });
+
+test("explains connection failures on the teacher login screen", async () => {
+  const page = await readFile(new URL("app/page.tsx", root), "utf8");
+
+  assert.match(page, /credentials: "same-origin"/);
+  assert.match(page, /cache: "no-store"/);
+  assert.match(page, /Нет подключения к интернету\. Проверьте сеть и повторите вход\./u);
+  assert.match(page, /Не удалось связаться с сервером\. Подождите несколько секунд и повторите вход\./u);
+  assert.match(page, /Повторить вход →/u);
+  assert.match(page, /role="alert" aria-live="polite"/);
+  assert.doesNotMatch(page, /setMessage\(error instanceof Error \? error\.message : "Не удалось войти"\)/);
+});
