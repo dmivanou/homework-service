@@ -54,11 +54,28 @@ test("all unresolved imported questions open in one review worklist", async () =
   ]);
 
   assert.match(teacherUi, /import-review-worklist/u);
-  assert.match(teacherUi, /Все неоднозначные вопросы уже открыты/u);
+  assert.match(teacherUi, /Можно указать ответы или исключить спорные вопросы/u);
   assert.match(teacherUi, /reviewQuestions\.map/u);
   assert.match(teacherUi, /importedQuestionFieldsValid/u);
   assert.match(teacherUi, /onResolveQuestion/u);
   assert.match(teacherUi, /Ответ указан/u);
   assert.match(css, /\.import-review-worklist\{display:flex;flex-direction:column/u);
   assert.match(css, /\.review-question-card/u);
+});
+
+test("teacher can reversibly exclude recognized or unresolved PDF questions", async () => {
+  const [teacherUi, css] = await Promise.all([
+    readFile(new URL("app/page.tsx", root), "utf8"),
+    readFile(new URL("app/globals.css", root), "utf8"),
+  ]);
+
+  assert.match(teacherUi, /excludedQuestionIndexes/u);
+  assert.match(teacherUi, /pdfPairs\.flatMap\(includedPairQuestions\)/u);
+  assert.match(teacherUi, /Исключить все/u);
+  assert.match(teacherUi, /className="preview-exclude"/u);
+  assert.match(teacherUi, /Не войдут в задание/u);
+  assert.match(teacherUi, /Вернуть все вопросы/u);
+  assert.match(css, /\.import-success>span\{flex:0 0 30px;min-width:30px;aspect-ratio:1\}/u);
+  assert.match(css, /\.preview-question-actions \.preview-exclude/u);
+  assert.match(css, /\.import-excluded/u);
 });

@@ -132,8 +132,27 @@
 .import-review-worklist>header>div{display:flex;flex-direction:column;gap:3px}
 .import-review-worklist>header strong{font-size:11px}
 .import-review-worklist>header small{color:#846a38;font-size:9px;line-height:1.4}
+.import-review-worklist>header>button{min-height:34px;border:1px solid #d7b66f;border-radius:8px;background:#fff8e8;color:#8b5e18;padding:7px 10px;font-size:9px;font-weight:800;white-space:nowrap}
 .import-review-worklist>header>b{display:grid;width:30px;height:30px;flex:0 0 30px;place-items:center;border-radius:9px;background:#b27a24;color:#fff;font-size:10px}
 .import-question-editor.review-question-card{border:1px solid #e1c585;border-radius:12px;background:#fffdf7}
 .import-question-editor.review-question-card+.import-question-editor.review-question-card{border-top:1px solid #e1c585}
 
-@media(max-width:760px){.student-work-actions{grid-template-columns:1fr}.student-save-exit,.student-finish{width:100%;min-height:50px;font-size:14px}.student-confirm{padding:21px 17px}.student-confirm h2{font-size:22px}.student-confirm p{font-size:13px}.student-confirm>div{grid-template-columns:1fr}.import-review-worklist{padding:12px 8px}.import-review-worklist>header{padding:0 4px}.import-review-worklist>header strong{font-size:12px}.import-review-worklist>header small{font-size:10px}.import-question-editor.review-question-card{padding:14px 11px}.import-question-editor.review-question-card input,.import-question-editor.review-question-card textarea,.import-question-editor.review-question-card select{font-size:16px}.import-question-editor.review-question-card .import-editor-actions{display:grid;grid-template-columns:1fr 1fr}.import-question-editor.review-question-card .import-editor-actions button{min-height:44px}}
+/* Исключение распознанных вопросов остаётся обратимым до публикации. */
+.import-success>span{flex:0 0 30px;min-width:30px;aspect-ratio:1}
+.preview-question-actions{grid-row:1/3;grid-column:4;align-self:center;display:flex;align-items:center;gap:6px}
+.preview-question-actions button{min-height:32px;border:1px solid #cbdad3;border-radius:7px;background:#fff;color:var(--green);padding:7px 9px;font-size:8px;font-weight:800}
+.preview-question-actions .preview-exclude{width:32px;min-width:32px;padding:0;border-color:#e2c5bc;color:#a35e4b;font-size:16px}
+.import-excluded{border-top:1px solid #e2e7e3;background:#f7f8f6}
+.import-excluded summary{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 16px;cursor:pointer;list-style:none}
+.import-excluded summary::-webkit-details-marker{display:none}
+.import-excluded summary>span{display:flex;min-width:0;flex-direction:column;gap:3px}
+.import-excluded summary strong{font-size:10px}
+.import-excluded summary small{color:#7f8986;font-size:8px;line-height:1.4}
+.import-excluded summary>b{display:grid;width:28px;height:28px;flex:0 0 28px;place-items:center;border-radius:8px;background:#e9e3df;color:#946555;font-size:9px}
+.import-excluded>div{display:flex;flex-direction:column;border-top:1px solid #e2e7e3}
+.import-excluded>div>div{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid #e6e9e6}
+.import-excluded p{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#697570;font-size:9px}
+.import-excluded button{min-height:34px;border:1px solid #cbdad3;border-radius:8px;background:#fff;color:var(--green);padding:7px 10px;font-size:9px;font-weight:800}
+.import-excluded .restore-all{align-self:flex-end;margin:10px 16px}
+
+@media(max-width:760px){.student-work-actions{grid-template-columns:1fr}.student-save-exit,.student-finish{width:100%;min-height:50px;font-size:14px}.student-confirm{padding:21px 17px}.student-confirm h2{font-size:22px}.student-confirm p{font-size:13px}.student-confirm>div{grid-template-columns:1fr}.import-review-worklist{padding:12px 8px}.import-review-worklist>header{padding:0 4px;flex-wrap:wrap}.import-review-worklist>header>div{flex:1 1 180px}.import-review-worklist>header>button{min-height:44px}.import-review-worklist>header strong{font-size:12px}.import-review-worklist>header small{font-size:10px}.import-question-editor.review-question-card{padding:14px 11px}.import-question-editor.review-question-card input,.import-question-editor.review-question-card textarea,.import-question-editor.review-question-card select{font-size:16px}.import-question-editor.review-question-card .import-editor-actions{display:grid;grid-template-columns:1fr 1fr}.import-question-editor.review-question-card .import-editor-actions button{min-height:44px}.preview-question-actions{grid-row:1/3;grid-column:3}.preview-question-actions button{min-height:44px}.preview-question-actions .preview-exclude{width:44px;min-width:44px}.import-excluded summary{padding:13px 12px}.import-excluded summary strong{font-size:11px}.import-excluded summary small{font-size:9px}.import-excluded>div>div{padding:10px 12px}.import-excluded button{min-height:44px}.import-excluded .restore-all{align-self:stretch;margin:10px 12px}}

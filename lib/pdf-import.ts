@@ -2360,7 +2360,7 @@ function parseUniversalPair(practice: PdfDocument, keys: PdfDocument, filename: 
   const modes = (spelling.length ? [{ name: "spelling", label: "исправления" }] : structuralStrategies)
     .filter(strategy => resolved.contributed.has(strategy.name)).map(strategy => strategy.label);
   const needsReview = questions.filter(question => question.needsReview || !question.correctAnswer).length;
-  if (needsReview) warnings.unshift(`${needsReview} ответов пропущены или неоднозначны: они выделены жёлтым и должны быть заполнены преподавателем вручную.`);
+  if (needsReview) warnings.unshift(`${needsReview} ответов пропущены или неоднозначны: они выделены жёлтым и должны быть заполнены либо исключены преподавателем вручную.`);
   return {
     title: genericTitle(filename), format: "УНИВЕРСАЛЬНЫЙ PDF", questions,
     summary: `${questions.length} вопросов распознано (${modes.join(", ")})${needsReview ? `; ${needsReview} требуют ответа преподавателя` : ""}`, warnings,
@@ -2410,7 +2410,7 @@ function mergeRecognizedResults(results: PdfImportResult[], filename: string): P
   if (resolved.conflicts) warnings.unshift(`${resolved.conflicts} конфликтующих ответов отмечены для ручного выбора.`);
   const needsReview = resolved.questions.filter(question => question.needsReview || !question.correctAnswer).length;
   if (needsReview && !warnings.some(warning => /выделены жёлтым|ручн/u.test(warning))) {
-    warnings.unshift(`${needsReview} ответов пропущены или неоднозначны: они выделены жёлтым и должны быть заполнены преподавателем вручную.`);
+    warnings.unshift(`${needsReview} ответов пропущены или неоднозначны: они выделены жёлтым и должны быть заполнены либо исключены преподавателем вручную.`);
   }
   return {
     title: genericTitle(filename),
