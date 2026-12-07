@@ -1,3 +1,20 @@
+# Proveryay
+
+A PWA for teachers that grades tests and short answers automatically. A teacher creates an assignment and shares a link; students answer without signing up; the server scores each attempt right away, and the teacher follows results and progress.
+
+- Assignments with multiple-choice questions or short answers, 1 or 2 points per question, extra accepted wordings for short answers
+- Import of a "task + answer key" PDF pair with review and editing before publishing
+- Configurable number of attempts, safe retakes with protection against duplicate network submissions
+- Student list, full attempt history and a progress chart
+- Invite-only teacher accounts, email and password sign-in
+- Installable on phone or desktop as a PWA
+
+Stack: React, TypeScript, Cloudflare Workers and D1, Drizzle ORM. Tests use the Node.js test runner and cover attempt limits, partial work, PDF import regressions, rendered HTML and mobile UI.
+
+Built by Dzmitry Ivanou (QA engineer) with AI coding agents under my design, review and testing. The original Russian README follows.
+
+---
+
 # Проверяй
 
 PWA для автоматической проверки тестов и коротких ответов. Преподаватель создаёт задание и делится уникальной ссылкой; ученики отвечают без регистрации; сервер сразу выставляет итог, а преподаватель только отслеживает результаты.
